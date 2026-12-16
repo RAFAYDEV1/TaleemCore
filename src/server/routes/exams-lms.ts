@@ -1232,6 +1232,11 @@ examsLmsRouter.post('/lms/materials', requirePermission('lms.manage'), async (re
     const rawBase64 = typeof b.fileDataBase64 === 'string' ? b.fileDataBase64.trim() : '';
 
     if (rawBase64) {
+      if (process.env.VERCEL) {
+        // Serverless disks are read-only/ephemeral and request bodies are capped at 4.5 MB.
+        res.status(501).json({ error: 'File upload is not available on this host. Paste a link to the file instead.' });
+        return;
+      }
       const originalName = path.basename(String(b.fileName || 'material.pdf'));
       const rawExt = path.extname(originalName).toLowerCase();
       const spec = ALLOWED_MATERIAL_TYPES[rawExt];

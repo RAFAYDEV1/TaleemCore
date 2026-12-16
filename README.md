@@ -77,3 +77,20 @@ JazzCash / Easypaisa / 1Bill support needs a signed server-to-server callback (n
 - `src/modules/`: one React screen per ERP module, each lazy-loaded
 - `src/components/`, `src/context/`, `src/lib/`: shared UI, app state, Firebase client, PDF exports
 - `tests/`: Node test runner tests
+
+## Deploy on Vercel
+
+The repo includes `vercel.json`, `api/index.js` and `scripts/build-api.mjs`. The build (`npm run build:vercel`) builds the
+React app into `dist/` and bundles the Express API into `server-dist/app.mjs`, which `api/index.js` serves as one
+serverless function.
+
+1. Create a hosted Postgres database (Neon, Supabase, ...) and create the tables once from your machine:
+   `DATABASE_URL="postgres://..." npx drizzle-kit push --config src/db/drizzle.config.ts`
+2. Import the GitHub repo in Vercel. The settings come from `vercel.json`; leave the framework as "Other".
+3. Set these environment variables in Vercel: `DATABASE_URL`, `GATEWAY_SIGNING_SECRET` (a long random string) and, only
+   for a demo site, `ALLOW_DEMO_SIGNUP=true`. Add your Vercel domain to Firebase → Authentication → Authorized domains.
+4. Prefer the database's **direct** (non-pooled) connection string for the first request, which seeds the demo school
+   with a Postgres advisory lock.
+
+Limits on Vercel: file uploads in LMS materials are disabled (serverless disks are read-only and request bodies are capped
+at 4.5 MB), so paste links instead; the rate limiter counts per function instance, not globally.
