@@ -1,0 +1,1380 @@
+# PROJECT: SCHOOL MANAGEMENT ERP
+
+## 1. PROJECT OVERVIEW
+
+Build a comprehensive, modern, responsive and modular School Management ERP (School Management System) designed for private schools and educational institutions in Pakistan.
+
+The application must centralize all school operations, including student admissions, academic administration, attendance, examinations, fee collection, HR, payroll, accounting, communication and reporting.
+
+This must be a real, functional application rather than a static dashboard or UI prototype.
+
+### Primary objectives
+- Digitize school administrative operations.
+- Centralize student, teacher, parent and financial records.
+- Automate repetitive administrative tasks.
+- Improve communication between schools, teachers and parents.
+- Provide real-time operational and financial insights.
+- Support multiple branches and campuses.
+- Provide secure, role-based access.
+- Allow future expansion into a commercial multi-tenant SaaS platform.
+
+### Target market
+- Private schools.
+- School networks with multiple branches.
+- Primary, secondary and higher secondary institutions.
+- Educational groups operating multiple campuses.
+
+---
+
+# 2. TECHNOLOGY STACK
+
+Use the following technology stack:
+
+### Frontend
+- React.js
+- TypeScript
+- Vite
+- Tailwind CSS
+- shadcn/ui
+- Lucide React icons
+- Recharts for charts and analytics.
+- React Hook Form.
+- Zod for validation.
+- TanStack Query for server-state management.
+
+### Backend and database
+- Supabase.
+- PostgreSQL.
+- Supabase Authentication.
+- Supabase Storage.
+- Supabase Row Level Security (RLS).
+- Supabase Edge Functions where required.
+
+### Development principles
+- Component-based architecture.
+- Reusable UI components.
+- Modular folder structure.
+- Centralized API and database services.
+- Strong TypeScript typing.
+- Proper form validation.
+- Server-side authorization for sensitive operations.
+- Responsive layouts.
+- Consistent error and loading states.
+
+Do not use localStorage as the primary database. Do not hardcode production records into frontend components.
+
+Use Supabase for persistent data storage.
+
+---
+
+# 3. DESIGN SYSTEM AND USER EXPERIENCE
+
+Create a premium, professional school ERP interface.
+
+The design should resemble modern enterprise SaaS products rather than traditional school software.
+
+### Design direction
+- Clean and minimal interface.
+- Professional typography.
+- White and light-gray surfaces.
+- Deep navy or indigo primary color.
+- Subtle borders and shadows.
+- Consistent spacing.
+- Rounded cards and buttons.
+- Clear visual hierarchy.
+- Restrained use of colors.
+- Professional charts and data visualization.
+
+### Suggested color palette
+
+Primary: #3730A3
+
+Secondary: #4F46E5
+
+Background: #F8FAFC
+
+Surface: #FFFFFF
+
+Main text: #0F172A
+
+Secondary text: #64748B
+
+Success: #16A34A
+
+Warning: #F59E0B
+
+Danger: #DC2626
+
+### Application layout
+
+Create a reusable application layout with:
+
+**Left sidebar**
+- Dashboard
+- Students
+- Admissions
+- Academics
+- Attendance
+- Examinations
+- Fees
+- Teachers & Staff
+- Timetable
+- Parents
+- LMS
+- HR & Payroll
+- Accounting
+- Library
+- Transport
+- Inventory
+- Communications
+- Reports
+- Settings
+
+**Top navigation**
+- Global search.
+- Current academic year.
+- Campus selector.
+- Notifications.
+- User profile.
+- Account settings.
+
+### UX requirements
+- Sidebar should be collapsible.
+- Active navigation must be clearly highlighted.
+- All pages must have consistent headers.
+- Tables must support search, sorting, filtering and pagination.
+- Forms should use appropriate validation.
+- Use confirmation dialogs for destructive operations.
+- Provide empty states when records do not exist.
+- Display success and error notifications.
+- Provide loading skeletons.
+- Use breadcrumbs on nested pages.
+- Support mobile, tablet and desktop layouts.
+
+---
+
+# 4. AUTHENTICATION AND USER ROLES
+
+Implement a secure authentication system using Supabase Auth.
+
+### User roles
+
+1. Super Admin
+2. School Admin
+3. Campus Admin
+4. Principal
+5. Accountant
+6. Teacher
+7. HR Manager
+8. Librarian
+9. Transport Manager
+10. Parent
+11. Student
+
+### Role-based access control
+
+Implement granular permissions.
+
+Permissions must include:
+- View.
+- Create.
+- Update.
+- Delete.
+- Approve.
+- Export.
+- Manage.
+
+Examples:
+
+**Super Admin**
+- Access all registered schools and campuses.
+- Manage school subscriptions and configurations.
+- Create and manage school administrators.
+- Access organization-wide reports.
+
+**School Admin**
+- Manage assigned school and campuses.
+- Manage students, teachers and academic operations.
+- View school-level financial and administrative reports.
+
+**Campus Admin**
+- Manage only assigned campus records.
+- Manage admissions, attendance and academic operations.
+- View campus-specific reports.
+
+**Accountant**
+- Manage fees, payments, receipts and financial records.
+- Cannot modify examination results or student academic records.
+
+**Teacher**
+- Access assigned classes and subjects.
+- Mark attendance.
+- Enter marks.
+- Assign homework.
+- View assigned student profiles.
+
+**Parent**
+- Access only linked children.
+- View attendance, fee status, examination results and announcements.
+
+**Student**
+- Access own academic information.
+- View attendance, timetable, results and assignments.
+
+Implement permissions on both frontend and backend.
+
+IMPORTANT:
+Do not rely on hiding frontend navigation items for security. Enforce access through Supabase RLS and secure backend operations.
+
+---
+
+# 5. DASHBOARD
+
+Create a comprehensive administrative dashboard.
+
+### Summary cards
+
+Display:
+- Total Students.
+- Total Teachers.
+- Total Staff.
+- Total Classes.
+- Today's Attendance.
+- Today's Admissions.
+- Monthly Fee Collection.
+- Outstanding Fees.
+
+### Dashboard visualizations
+
+Create:
+1. Student enrollment trends.
+2. Monthly fee collection.
+3. Outstanding fee trends.
+4. Student attendance trends.
+5. Examination performance.
+6. Class-wise student distribution.
+7. Gender distribution.
+8. Income versus expenses.
+
+### Recent activities
+
+Display:
+- Recent admissions.
+- Recent fee payments.
+- Recent attendance activities.
+- Recent examination updates.
+- Recent administrative actions.
+
+### Alerts and notifications
+
+Display:
+- Students with low attendance.
+- Outstanding fees.
+- Upcoming examinations.
+- Pending admission applications.
+- Staff leave requests.
+- Important announcements.
+
+Allow dashboard filtering by:
+- Academic year.
+- Campus.
+- Class.
+- Date range.
+
+All dashboard figures and charts must use actual database records.
+
+---
+
+# 6. STUDENT MANAGEMENT MODULE
+
+Create a complete student information management system.
+
+### Student registration
+
+Fields:
+- Admission number (automatically generated).
+- First name.
+- Last name.
+- Gender.
+- Date of birth.
+- B-Form number.
+- Nationality.
+- Religion (optional).
+- Blood group (optional).
+- Student photograph.
+- Previous school.
+- Admission date.
+- Academic year.
+- Campus.
+- Class.
+- Section.
+- Roll number.
+- Address.
+- City.
+- Emergency contact.
+
+### Parent and guardian details
+- Father's name.
+- Mother's name.
+- Guardian name.
+- Guardian relationship.
+- Primary contact number.
+- Secondary contact number.
+- Email.
+- Occupation.
+- Address.
+
+Allow multiple authorized guardians where necessary.
+
+### Student profile
+
+Create a detailed student profile with tabs:
+
+1. Overview.
+2. Personal Information.
+3. Guardians.
+4. Academic History.
+5. Attendance.
+6. Examination Results.
+7. Fee History.
+8. Documents.
+9. Disciplinary Records.
+10. Activity History.
+
+### Student operations
+- Add student.
+- Edit student.
+- View student.
+- Archive student.
+- Transfer student.
+- Promote student.
+- Withdraw student.
+- Generate student ID card.
+- Export student records.
+- Import students through CSV/Excel.
+
+Automatically generate unique admission numbers and class-specific roll numbers.
+
+Maintain historical academic records when students are promoted to another class.
+
+---
+
+# 7. ADMISSION MANAGEMENT
+
+Build an admission application workflow.
+
+### Features
+- Admission inquiries.
+- Online admission application.
+- Applicant registration.
+- Document uploads.
+- Application review.
+- Application approval and rejection.
+- Admission fee tracking.
+- Application status tracking.
+- Conversion of approved applicant into a student.
+
+### Application statuses
+- New.
+- Under Review.
+- Documents Required.
+- Approved.
+- Rejected.
+- Enrolled.
+
+Create an admission dashboard showing:
+- Total applications.
+- Pending applications.
+- Approved applications.
+- Rejected applications.
+- Enrollment conversion rate.
+
+---
+
+# 8. ACADEMIC MANAGEMENT
+
+Build a centralized academic administration module.
+
+### Academic year
+- Create academic years.
+- Set start and end dates.
+- Activate an academic year.
+- Archive previous academic years.
+- Maintain historical academic records.
+
+### Class management
+- Create classes.
+- Configure class capacity.
+- Assign class teachers.
+- Assign subjects.
+- Manage sections.
+
+### Subject management
+- Subject name.
+- Subject code.
+- Subject type.
+- Maximum marks.
+- Passing marks.
+- Assigned classes.
+- Assigned teachers.
+
+### Curriculum management
+- Define curriculum.
+- Assign subjects to classes.
+- Set syllabus.
+- Track syllabus completion.
+- Maintain academic calendars.
+
+### Teacher allocation
+- Assign teachers to classes.
+- Assign teachers to subjects.
+- Track teacher workload.
+
+---
+
+# 9. ATTENDANCE MANAGEMENT
+
+Create an attendance management system.
+
+### Student attendance
+- Daily attendance.
+- Class-wise attendance.
+- Section-wise attendance.
+- Individual student attendance.
+- Bulk attendance marking.
+
+### Attendance statuses
+- Present.
+- Absent.
+- Late.
+- Half Day.
+- Leave.
+
+### Attendance features
+- Attendance by date.
+- Attendance by class.
+- Attendance by section.
+- Attendance history.
+- Monthly attendance reports.
+- Attendance percentage.
+- Absence notifications.
+- Attendance correction requests.
+- Approval workflow for corrections.
+
+### Staff attendance
+- Teacher attendance.
+- Employee attendance.
+- Check-in and check-out.
+- Late arrival tracking.
+- Leave integration.
+
+### Advanced integration readiness
+Design the system so biometric devices and QR-based attendance can be integrated in the future.
+
+Do not simulate actual biometric verification.
+
+---
+
+# 10. EXAMINATION AND RESULT MANAGEMENT
+
+Create a complete examination management module.
+
+### Examination setup
+- Create examination.
+- Examination name.
+- Academic year.
+- Class and section.
+- Examination start and end dates.
+- Subject selection.
+- Total marks.
+- Passing marks.
+- Examination schedule.
+
+### Marks management
+- Subject-wise marks entry.
+- Bulk marks entry.
+- Marks validation.
+- Draft and published results.
+- Marks correction with authorization.
+- Automatic percentage calculation.
+- Automatic grade calculation.
+- Pass/fail calculation.
+
+### Result generation
+
+Generate:
+- Individual student report cards.
+- Class-wise result sheets.
+- Subject-wise performance reports.
+- Position lists.
+- Merit lists.
+- Grade distribution.
+- Examination summaries.
+
+### Result card
+
+Include:
+- School logo and name.
+- Student name.
+- Admission number.
+- Class and section.
+- Examination name.
+- Subject-wise marks.
+- Total marks.
+- Obtained marks.
+- Percentage.
+- Grade.
+- Position.
+- Teacher remarks.
+- Principal signature area.
+
+Allow PDF downloads and printing.
+
+Maintain previous examination results.
+
+---
+
+# 11. FEE MANAGEMENT
+
+This is one of the most important modules.
+
+Build a comprehensive fee management system.
+
+### Fee structures
+- Monthly tuition fee.
+- Admission fee.
+- Examination fee.
+- Registration fee.
+- Transport fee.
+- Library fee.
+- Laboratory fee.
+- Miscellaneous charges.
+
+Allow custom fee categories.
+
+### Fee configuration
+- Class-wise fee structures.
+- Student-specific fee structures.
+- Monthly fee generation.
+- Annual fee generation.
+- Fee due dates.
+- Installment plans.
+- Sibling discounts.
+- Scholarships.
+- Custom concessions.
+- Late payment fines.
+
+### Fee collection
+- Cash payments.
+- Bank transfers.
+- Online payments.
+- Partial payments.
+- Multiple payment methods.
+- Payment references.
+- Automatic receipt generation.
+
+### Fee challan
+Generate professional printable fee challans containing:
+- School details.
+- Student details.
+- Admission number.
+- Class and section.
+- Fee month.
+- Fee breakdown.
+- Previous outstanding balance.
+- Discounts.
+- Late fines.
+- Total payable.
+- Due date.
+- Payment instructions.
+
+### Fee dashboard
+- Total fee generated.
+- Total collected.
+- Outstanding fees.
+- Overdue payments.
+- Collection percentage.
+- Monthly collection trends.
+
+### Reports
+- Student-wise fee ledger.
+- Class-wise fee collection.
+- Campus-wise collection.
+- Defaulter list.
+- Daily collection report.
+- Monthly collection report.
+- Discount report.
+
+### Pakistan-specific payment readiness
+
+Prepare integration architecture for:
+- JazzCash.
+- Easypaisa.
+- Bank payment gateways.
+
+Do not mark a payment as successful until a verified payment confirmation is received.
+
+---
+
+# 12. TEACHER AND STAFF MANAGEMENT
+
+Create a teacher and employee management module.
+
+### Employee profiles
+- Employee ID.
+- Name.
+- Photograph.
+- Contact details.
+- Address.
+- Qualification.
+- Experience.
+- Designation.
+- Department.
+- Joining date.
+- Employment status.
+- Salary details.
+- Documents.
+
+### Teacher-specific features
+- Assigned classes.
+- Assigned subjects.
+- Timetable.
+- Assigned students.
+- Attendance records.
+- Workload summary.
+- Examination responsibilities.
+
+### Staff operations
+- Add employee.
+- Update employee.
+- Archive employee.
+- View employee history.
+- Manage departments.
+- Manage designations.
+- Track employee documents.
+
+---
+
+# 13. TIMETABLE MANAGEMENT
+
+Build a timetable management system.
+
+### Features
+- Create periods.
+- Configure working days.
+- Configure break times.
+- Assign teachers.
+- Assign subjects.
+- Assign classrooms.
+- Class-wise timetable.
+- Teacher-wise timetable.
+- Printable timetable.
+
+### Conflict detection
+
+Prevent:
+- Assigning the same teacher to two classes at the same time.
+- Assigning the same classroom to two classes.
+- Assigning overlapping periods.
+
+Allow authorized administrators to modify timetables.
+
+---
+
+# 14. PARENT AND STUDENT PORTALS
+
+Create separate dashboards for parents and students.
+
+### Parent portal
+
+Parents should be able to:
+- View linked children.
+- View student profiles.
+- Check attendance.
+- View examination results.
+- View fee challans.
+- View payment history.
+- Download receipts.
+- View homework.
+- View class timetable.
+- Submit leave applications.
+- Receive announcements.
+- Receive notifications.
+
+### Student portal
+
+Students should be able to:
+- View their profiles.
+- View attendance.
+- View examination results.
+- View timetables.
+- View homework.
+- Download study materials.
+- Submit assignments.
+- View school announcements.
+
+Ensure parents can only access children explicitly linked to their accounts.
+
+---
+
+# 15. LEARNING MANAGEMENT SYSTEM
+
+Create a lightweight integrated LMS.
+
+### Homework management
+- Create assignments.
+- Assign homework to classes.
+- Set submission deadlines.
+- Upload attachments.
+- Track submissions.
+- Review submissions.
+- Provide teacher feedback.
+- Grade assignments.
+
+### Study materials
+- Upload PDF files.
+- Upload documents.
+- Upload images.
+- Organize materials by subject and class.
+- Allow students to download materials.
+
+### Quiz management
+- Create quizzes.
+- Multiple-choice questions.
+- Set time limits.
+- Automatic grading for objective questions.
+- Quiz result tracking.
+
+---
+
+# 16. HR AND PAYROLL
+
+Create an HR and payroll module.
+
+### HR functionality
+- Employee management.
+- Department management.
+- Designation management.
+- Staff attendance.
+- Leave management.
+- Holiday management.
+- Employment history.
+
+### Payroll
+- Salary structures.
+- Basic salary.
+- Allowances.
+- Bonuses.
+- Deductions.
+- Advance salary.
+- Monthly payroll generation.
+- Payroll approval.
+- Payslip generation.
+- Payroll history.
+
+Keep payroll records separate from student fee records.
+
+---
+
+# 17. ACCOUNTING AND FINANCIAL MANAGEMENT
+
+Create a basic school accounting module.
+
+### Features
+- Income management.
+- Expense management.
+- Expense categories.
+- Vendor management.
+- Vendor payments.
+- Cash accounts.
+- Bank accounts.
+- Financial transactions.
+- Fee collection reconciliation.
+- Expense approvals.
+- Financial summaries.
+
+### Reports
+- Income statement.
+- Expense report.
+- Cash flow.
+- Daily collection.
+- Monthly financial summary.
+- Outstanding payments.
+
+Ensure every financial transaction has an auditable record.
+
+---
+
+# 18. LIBRARY MANAGEMENT
+
+Implement:
+- Book catalog.
+- ISBN management.
+- Book categories.
+- Author management.
+- Publisher management.
+- Total and available copies.
+- Book issuance.
+- Book returns.
+- Due date management.
+- Reservations.
+- Late return fines.
+- Student borrowing history.
+
+---
+
+# 19. TRANSPORT MANAGEMENT
+
+Implement:
+- Vehicle registration.
+- Vehicle details.
+- Driver management.
+- Driver contact information.
+- Route creation.
+- Route stops.
+- Student route allocation.
+- Transport fee assignment.
+- Vehicle maintenance records.
+- Route-wise student reports.
+
+Prepare the system for future GPS tracking integration.
+
+---
+
+# 20. INVENTORY MANAGEMENT
+
+Implement:
+- Inventory categories.
+- Product and item registration.
+- Stock-in.
+- Stock-out.
+- Current stock.
+- Minimum stock alerts.
+- Purchase requests.
+- Purchase orders.
+- Vendor management.
+- Asset allocation.
+- Inventory reports.
+
+Maintain transaction history for all inventory movements.
+
+---
+
+# 21. COMMUNICATION AND NOTIFICATIONS
+
+Create a centralized communication module.
+
+### Notification channels
+- In-app notifications.
+- Email.
+- SMS.
+- WhatsApp integration.
+- Push notifications.
+
+### Notification events
+- Student absent.
+- Fee due.
+- Fee overdue.
+- Fee payment received.
+- Examination announced.
+- Results published.
+- Homework assigned.
+- Leave request approved or rejected.
+- School announcements.
+
+Create notification templates with dynamic placeholders.
+
+Provide notification history and delivery status where supported by the integration.
+
+Do not pretend external messages have been delivered without a provider confirmation.
+
+---
+
+# 22. REPORTS AND ANALYTICS
+
+Build a centralized reporting module.
+
+### Student reports
+- Student directory.
+- Class-wise enrollment.
+- New admissions.
+- Student withdrawals.
+- Gender distribution.
+- Student promotion history.
+
+### Attendance reports
+- Daily attendance.
+- Monthly attendance.
+- Student-wise attendance.
+- Class-wise attendance.
+- Staff attendance.
+- Low-attendance students.
+
+### Financial reports
+- Fee collection.
+- Outstanding fees.
+- Fee defaulters.
+- Discounts and scholarships.
+- Income and expenses.
+- Payroll reports.
+
+### Academic reports
+- Examination results.
+- Class performance.
+- Subject performance.
+- Student progress.
+- Merit lists.
+- Pass/fail statistics.
+
+### Report functionality
+- Date filters.
+- Academic year filters.
+- Campus filters.
+- Class filters.
+- Export to PDF.
+- Export to Excel.
+- Printable reports.
+
+---
+
+# 23. ADMINISTRATION AND SYSTEM SETTINGS
+
+Create a centralized settings section.
+
+### School configuration
+- School name.
+- School logo.
+- School address.
+- Contact information.
+- Registration details.
+- Academic year.
+- Working days.
+- School timings.
+
+### Campus configuration
+- Add campuses.
+- Assign campus administrators.
+- Configure campus-specific settings.
+- Campus-level reporting.
+
+### System settings
+- User management.
+- Roles and permissions.
+- Notification settings.
+- Fee settings.
+- Examination settings.
+- Grading configuration.
+- Document settings.
+- Audit logs.
+- Data import/export.
+
+### Audit logging
+
+Track:
+- User ID.
+- Action performed.
+- Module.
+- Record affected.
+- Previous value where appropriate.
+- New value where appropriate.
+- Timestamp.
+
+Do not allow ordinary users to modify audit logs.
+
+---
+
+# 24. DATABASE ARCHITECTURE
+
+Design a normalized PostgreSQL database.
+
+Create separate, logically structured tables.
+
+Suggested database entities:
+
+### Organization
+- organizations
+- campuses
+- school_settings
+- academic_years
+
+### Authentication and authorization
+- profiles
+- roles
+- permissions
+- role_permissions
+- user_roles
+- user_campus_access
+
+### Students
+- students
+- guardians
+- student_guardians
+- student_documents
+- student_enrollments
+- student_transfers
+- student_promotions
+
+### Academics
+- classes
+- sections
+- subjects
+- class_subjects
+- teacher_assignments
+- academic_calendars
+
+### Attendance
+- student_attendance
+- staff_attendance
+- leave_applications
+- attendance_corrections
+
+### Examinations
+- examinations
+- examination_subjects
+- examination_schedules
+- student_marks
+- grading_scales
+- report_cards
+
+### Finance
+- fee_categories
+- fee_structures
+- student_fee_assignments
+- invoices
+- invoice_items
+- payments
+- payment_allocations
+- discounts
+- scholarships
+- expenses
+- expense_categories
+- accounts
+- financial_transactions
+
+### Staff
+- employees
+- departments
+- designations
+- salary_structures
+- payroll_runs
+- payroll_items
+
+### Timetable
+- periods
+- classrooms
+- timetables
+- timetable_entries
+
+### LMS
+- assignments
+- assignment_submissions
+- study_materials
+- quizzes
+- quiz_questions
+- quiz_attempts
+
+### Other modules
+- library_books
+- book_issues
+- vehicles
+- transport_routes
+- route_stops
+- student_transport_assignments
+- inventory_items
+- inventory_transactions
+- vendors
+- purchase_orders
+
+### Communication and auditing
+- announcements
+- notifications
+- notification_templates
+- audit_logs
+
+### Database rules
+
+1. Use UUID primary keys.
+2. Use foreign keys.
+3. Add appropriate indexes.
+4. Use created_at and updated_at timestamps.
+5. Implement soft deletion where appropriate.
+6. Use transactions for financial operations.
+7. Prevent duplicate student admissions.
+8. Enforce unique admission numbers within the appropriate school scope.
+9. Maintain academic year history.
+10. Use RLS for all sensitive tables.
+11. Implement tenant and campus isolation.
+12. Never expose service-role credentials in frontend code.
+
+Every school-owned record must be scoped to its organization and, where applicable, its campus.
+
+---
+
+# 25. MULTI-CAMPUS AND SAAS READINESS
+
+Architect the application to support multiple schools and campuses.
+
+### Organization structure
+
+Organization
+  ├── Campus A
+  ├── Campus B
+  └── Campus C
+
+Each organization must have isolated data.
+
+School administrators should only access their organization's data.
+
+Campus administrators should only access authorized campuses.
+
+Super administrators should have authorized organization-level access.
+
+Design for future SaaS subscription management, including:
+- Subscription plans.
+- Billing periods.
+- Feature entitlements.
+- User limits.
+- Campus limits.
+- Subscription status.
+
+Do not implement a complicated payment subscription system unless required for the initial release.
+
+---
+
+# 26. ADVANCED AI CAPABILITIES – FUTURE READY
+
+Prepare the architecture for the following features:
+
+### AI academic analytics
+Identify:
+- Declining student performance.
+- Repeated absenteeism.
+- Students requiring academic intervention.
+- Subject-wise performance trends.
+
+### AI administrative assistant
+Allow authorized administrators to ask questions such as:
+- How many students are enrolled?
+- Which students have outstanding fees?
+- What is the attendance percentage this month?
+- Which classes have the lowest examination performance?
+
+### Smart timetable
+Automatically generate timetables while considering teacher availability, room availability and subject requirements.
+
+### Automated insights
+Generate management summaries based on actual school data.
+
+Do not generate fabricated analytics. AI must use authorized, real database information and respect user permissions.
+
+---
+
+# 27. FUNCTIONAL REQUIREMENTS
+
+This section is critical.
+
+Do not create pages that only look functional.
+
+Every major module must support real operations.
+
+### CRUD operations
+
+Implement:
+- Create.
+- Read.
+- Update.
+- Delete or archive.
+
+### Search and filtering
+- Global search where appropriate.
+- Module-specific search.
+- Advanced filtering.
+- Sorting.
+- Pagination.
+
+### Forms
+- Required field validation.
+- Appropriate input types.
+- Error messages.
+- Duplicate detection.
+- Submission loading states.
+- Success notifications.
+
+### Financial accuracy
+- Use appropriate decimal/numeric database types for money.
+- Do not use floating-point arithmetic for financial calculations.
+- Prevent duplicate payment processing.
+- Maintain payment history.
+- Never silently overwrite financial transactions.
+
+### Data integrity
+- Validate relationships.
+- Prevent invalid references.
+- Maintain historical records.
+- Handle errors gracefully.
+
+---
+
+# 28. INITIAL DEVELOPMENT DATA
+
+Create realistic demonstration data for development.
+
+Include:
+- One demo school organization.
+- Two campuses.
+- Multiple academic years.
+- Classes from Nursery to Grade 10.
+- Multiple sections.
+- At least 30 students.
+- At least 10 teachers.
+- Multiple parents.
+- Sample fee structures.
+- Sample fee invoices and payments.
+- Attendance records.
+- Examination records.
+- Timetables.
+- Sample notifications.
+
+Use fictional names and data.
+
+Provide a clear demo login mechanism for each role.
+
+Do not mix demo data with production records.
+
+---
+
+# 29. DEVELOPMENT STRATEGY
+
+Do not attempt to build all modules in one unstructured implementation.
+
+Develop in controlled stages.
+
+### Stage 1: Foundation
+- Project setup.
+- Design system.
+- Application layout.
+- Authentication.
+- Organization management.
+- Campus management.
+- Roles and permissions.
+- Database schema.
+- RLS policies.
+
+### Stage 2: Core school operations
+- Dashboard.
+- Student management.
+- Admissions.
+- Academic management.
+- Attendance.
+- Examination and results.
+
+### Stage 3: Finance
+- Fee structures.
+- Fee invoices.
+- Challans.
+- Payments.
+- Receipts.
+- Financial reports.
+
+### Stage 4: User portals
+- Teacher portal.
+- Parent portal.
+- Student portal.
+- Notifications.
+
+### Stage 5: Operational expansion
+- HR and payroll.
+- Timetable.
+- LMS.
+- Library.
+- Transport.
+- Inventory.
+- Accounting.
+
+### Stage 6: Analytics and optimization
+- Advanced reporting.
+- AI capabilities.
+- Performance optimization.
+- Security review.
+- Responsive testing.
+
+---
+
+# 30. QUALITY ASSURANCE
+
+Before considering any module complete, test:
+
+1. Create a record.
+2. View the record.
+3. Update the record.
+4. Archive or delete the record.
+5. Search and filter records.
+6. Verify role permissions.
+7. Verify campus restrictions.
+8. Verify database persistence after page refresh.
+9. Test invalid form submissions.
+10. Test empty states.
+11. Test mobile responsiveness.
+12. Test error handling.
+
+### Critical business workflow tests
+
+**Admission workflow**
+Application → Review → Approval → Student Registration → Class Allocation.
+
+**Fee workflow**
+Fee Structure → Invoice Generation → Payment → Receipt → Ledger Update.
+
+**Attendance workflow**
+Class Selection → Attendance Marking → Save → Attendance Report → Parent Notification.
+
+**Examination workflow**
+Exam Creation → Schedule → Marks Entry → Result Calculation → Publication → Report Card.
+
+**Student promotion workflow**
+End of Academic Year → Promotion Approval → New Enrollment → New Class and Roll Number → Historical Records Preserved.
+
+Ensure all workflows work end to end.
+
+---
+
+# 31. IMPORTANT IMPLEMENTATION INSTRUCTIONS FOR LOVABLE
+
+1. First analyze the complete project requirements.
+2. Establish the application architecture and database design.
+3. Implement the reusable design system.
+4. Build the application in the development stages defined above.
+5. Prioritize functionality and data integrity over decorative UI.
+6. Never create fake buttons or non-functional actions.
+7. Never substitute static arrays for real database queries in production workflows.
+8. Use realistic loading, error and empty states.
+9. Maintain consistent naming conventions.
+10. Reuse components and avoid unnecessary duplication.
+11. Do not break existing functionality when adding new modules.
+12. Keep database migrations organized and version-controlled.
+13. Use secure environment variables.
+14. Do not expose sensitive credentials.
+15. Test each completed module before proceeding.
+
+If a feature requires an external service, create a clearly defined integration interface and mark it as pending configuration rather than pretending it is connected.
+
+### FINAL EXPECTATION
+
+Deliver a professional, scalable, secure and fully functional School Management ERP.
+
+The application should have:
+- A premium enterprise-grade interface.
+- A consistent design system.
+- Fully integrated school management modules.
+- Secure multi-role authentication.
+- Multi-campus architecture.
+- Real Supabase database integration.
+- Responsive dashboards.
+- Functional forms and data tables.
+- Accurate financial operations.
+- Proper academic workflows.
+- Comprehensive reporting.
+
+The end result should be suitable for deployment in a real private school and capable of evolving into a multi-school SaaS product.
+
+Build the system as a cohesive product, not a collection of disconnected dashboards.

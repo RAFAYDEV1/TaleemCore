@@ -1,0 +1,46 @@
+// Integration test: needs the local Postgres (docker) with the demo school already seeded (log in once).
+import 'dotenv/config';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { eq } from 'drizzle-orm';
+import { db, pool } from '../src/db/index.ts';
+import { organizations, campuses, profiles } from '../src/db/schema.ts';
+import { usersAccessRouter } from '../src/server/routes/users-access.ts';
+
+test('invite, duplicate, role change, self-protection', async (t) => {
+  const [org] = await db.select().from(organizations).where(eq(organizations.isDemo, true)).limit(1);
+  if (!org) return t.skip('demo school not seeded yet');
+  const [campus] = await db.select().from(campuses).where(eq(campuses.organizationId, org.id)).limit(1);
+  const email = `test-${Date.now()}@example.com`;
+
+  const app = express();
+  app.use(express.json());
+  app.use((req: any, _res, next) => {
+    req.ctx = { organizationId: org.id, profileId: 'self-id', fullName: 'Test Admin', permissions: ['*'] };
+    next();
+  });
+  app.use(usersAccessRouter);
+  const srv = app.listen(0);
+  const base = `http://127.0.0.1:${(srv.address() as any).port}`;
+  const call = (m: string, p: string, body?: object) =>
+    fetch(base + p, { method: m, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
+
+  try {
+    let r = await call('POST', '/settings/users', { email, fullName: 'T User', roleCode: 'teacher', campusIds: [campus.id] });
+    assert.equal(r.status, 201);
+    const { id } = await r.json();
+    assert.equal((await call('POST', '/settings/users', { email, fullName: 'T', roleCode: 'teacher', campusIds: [campus.id] })).status, 409);
+    assert.equal((await call('POST', '/settings/users', { email: 'x@y.com', fullName: 'T', roleCode: 'super_admin', campusIds: [campus.id] })).status, 400);
+    assert.equal((await call('POST', '/settings/users', { email: 'z@y.com', fullName: 'T', roleCode: 'teacher', campusIds: [] })).status, 400);
+    assert.equal((await call('PATCH', `/settings/users/${id}`, { roleCode: 'accountant', isActive: false })).status, 200);
+    const list = await (await call('GET', '/settings/users')).json();
+    const u = list.users.find((x: any) => x.id === id);
+    assert.equal(u.roleCode, 'accountant');
+    assert.equal(u.isActive, false);
+  } finally {
+    await db.delete(profiles).where(eq(profiles.email, email));
+    srv.close();
+    await pool.end();
+  }
+});

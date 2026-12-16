@@ -1,0 +1,6 @@
+{
+  "name": "TaleemCore ERP — School Management System",
+  "description": "Multi-campus School Management ERP for private schools in Pakistan with admissions, academics, attendance, exams, fee challans, HR payroll, accounting, LMS, and role-based portals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
