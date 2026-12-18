@@ -28,6 +28,11 @@ export async function signUpWithEmail(fullName: string, email: string, password:
   return credential;
 }
 
+export async function resendVerificationEmail() {
+  if (!auth.currentUser) throw new Error('Not signed in.');
+  await sendEmailVerification(auth.currentUser);
+}
+
 export async function signInWithEmail(email: string, password: string) {
   return signInWithEmailAndPassword(auth, email.trim(), password);
 }
