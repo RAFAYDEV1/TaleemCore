@@ -33,6 +33,15 @@ export async function resendVerificationEmail() {
   await sendEmailVerification(auth.currentUser);
 }
 
+// Pulls the latest verified flag from Firebase and forces a fresh token that carries it.
+export async function refreshEmailVerified(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  await user.reload();
+  await user.getIdToken(true);
+  return user.emailVerified;
+}
+
 export async function signInWithEmail(email: string, password: string) {
   return signInWithEmailAndPassword(auth, email.trim(), password);
 }

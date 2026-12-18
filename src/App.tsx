@@ -1,7 +1,7 @@
 import React, { lazy, Suspense } from 'react';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { AppShell, AuthScreen } from './components/AppShell';
-import { logOut, resendVerificationEmail } from './lib/firebase';
+import { logOut, refreshEmailVerified, resendVerificationEmail } from './lib/firebase';
 import { ToastContainer } from './components/UiPrimitives';
 const DashboardModule = lazy(() => import('./modules/DashboardModule').then((m) => ({ default: m.DashboardModule })));
 const AdmissionsModule = lazy(() => import('./modules/AdmissionsModule').then((m) => ({ default: m.AdmissionsModule })));
@@ -29,6 +29,14 @@ const PettyCashExpensesModule = lazy(() => import('./modules/PettyCashExpensesMo
 
 const VerifyEmailCard: React.FC<{ email: string | null; onContinue: () => void }> = ({ email, onContinue }) => {
   const [msg, setMsg] = React.useState('');
+  const check = async () => {
+    try {
+      if (await refreshEmailVerified()) onContinue();
+      else setMsg('Firebase still shows this email as unverified. Open the link from the email, then try again.');
+    } catch (e: any) {
+      setMsg(e?.message || 'Could not check verification.');
+    }
+  };
   const resend = async () => {
     try {
       await resendVerificationEmail();
@@ -46,7 +54,7 @@ const VerifyEmailCard: React.FC<{ email: string | null; onContinue: () => void }
         </p>
         {msg && <p className="text-xs text-indigo-800">{msg}</p>}
         <div className="flex gap-2 flex-wrap">
-          <button onClick={onContinue} className="px-4 py-2 bg-indigo-800 text-white text-xs font-semibold rounded cursor-pointer">I've verified, continue</button>
+          <button onClick={check} className="px-4 py-2 bg-indigo-800 text-white text-xs font-semibold rounded cursor-pointer">I've verified, continue</button>
           <button onClick={resend} className="px-4 py-2 border border-slate-300 text-xs font-semibold rounded cursor-pointer">Resend email</button>
           <button onClick={() => logOut()} className="px-4 py-2 text-xs text-slate-500 cursor-pointer">Sign out</button>
         </div>
