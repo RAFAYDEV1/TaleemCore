@@ -271,7 +271,10 @@ export const StudentPortalModule: React.FC = () => {
     }
   };
 
-  if (!data?.student) return <div className="text-sm text-slate-500">Loading student portal...</div>;
+  if (!data) return <div className="text-sm text-slate-500">Loading student portal...</div>;
+  if (!data.student) {
+    return <div className="bg-white border border-slate-200 rounded-lg p-8 text-sm text-slate-600">No student record is linked to this account.</div>;
+  }
 
   const studentNotifications = mobileFeed?.notifications || [];
   const feeAlertsCount = studentNotifications.filter((n: any) => n.category === 'fee_alert').length;
