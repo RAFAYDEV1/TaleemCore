@@ -4,7 +4,7 @@ import { db } from '../../db/index.ts';
 import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees, deviceTokens, notificationReads } from '../../db/schema.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
-import { createLogin } from '../tempPassword.ts';
+import { createLogin, temporaryPassword } from '../tempPassword.ts';
 
 export const usersAccessRouter = Router();
 
@@ -56,6 +56,7 @@ usersAccessRouter.get('/settings/users', requirePermission('settings.manage'), a
         firebaseUid: profiles.firebaseUid,
         campusAccessIds: profiles.campusAccessIds,
         lastLoginAt: profiles.lastLoginAt,
+        mustChangePassword: profiles.mustChangePassword,
         roleCode: roles.code,
       })
       .from(profiles)
@@ -63,7 +64,12 @@ usersAccessRouter.get('/settings/users', requirePermission('settings.manage'), a
       .leftJoin(roles, eq(roles.id, userRoles.roleId))
       .where(eq(profiles.organizationId, ctx.organizationId));
     res.json({
-      users: rows.map(({ firebaseUid, ...u }) => ({ ...u, hasLoggedIn: Boolean(firebaseUid) })),
+      users: rows.map(({ firebaseUid, mustChangePassword, ...u }) => ({
+        ...u,
+        hasLoggedIn: Boolean(u.lastLoginAt),
+        // Only for a sign-in we created that nobody has used yet.
+        temporaryPassword: mustChangePassword && firebaseUid && !u.lastLoginAt ? temporaryPassword(u.id) : null,
+      })),
       records: await loadRecords(ctx.organizationId),
     });
   } catch (err) {
@@ -223,19 +229,23 @@ usersAccessRouter.post('/settings/users', requirePermission('settings.manage'), 
       recordId: created.id,
       newValues: { email, roleCode, campusIds },
     });
-    // School admins are expected to set up their own sign-in; everyone else new gets a one-time password.
-    let temporaryPassword: string | null = null;
+    // School admins set up their own sign-in; everyone else new gets a one-time password.
+    let hasTemporaryPassword = false;
     let loginError = false;
     if (roleCode !== 'school_admin') {
       try {
-        temporaryPassword = await createLogin(email);
-        if (temporaryPassword) await db.update(profiles).set({ mustChangePassword: true }).where(eq(profiles.id, created.id));
+        const uid = await createLogin(email, temporaryPassword(created.id));
+        if (uid) {
+          // Linked by uid now, so this sign-in works without verifying the email.
+          await db.update(profiles).set({ firebaseUid: uid, mustChangePassword: true }).where(eq(profiles.id, created.id));
+          hasTemporaryPassword = true;
+        }
       } catch (err) {
         console.error('Create login error:', err);
         loginError = true; // The user is still added and can use "Create Account".
       }
     }
-    res.status(201).json({ id: created.id, temporaryPassword, loginError });
+    res.status(201).json({ id: created.id, hasTemporaryPassword, loginError });
   } catch (err) {
     if (err instanceof Refused) {
       res.status(409).json({ error: err.message });

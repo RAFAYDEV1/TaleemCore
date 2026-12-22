@@ -5,7 +5,7 @@ export type PakistaniGatewayProvider = 'jazzcash' | 'easypaisa' | '1bill';
 // Fallback HMAC secret for the built-in checkout. Must be stable across restarts and instances,
 // so it comes from the env; a random per-boot key is allowed only outside production.
 const EPHEMERAL_GATEWAY_SECRET = crypto.randomBytes(32).toString('hex');
-function fallbackSecret(): string {
+export function fallbackSecret(): string {
   if (process.env.GATEWAY_SIGNING_SECRET) return process.env.GATEWAY_SIGNING_SECRET;
   if (process.env.NODE_ENV === 'production') throw new Error('GATEWAY_SIGNING_SECRET must be set in production.');
   return EPHEMERAL_GATEWAY_SECRET;
