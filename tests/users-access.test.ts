@@ -46,6 +46,10 @@ test('invite, duplicate, role change, self-protection', async (t) => {
     const u = list.users.find((x: any) => x.id === id);
     assert.equal(u.roleCode, 'accountant');
     assert.equal(u.isActive, false);
+    assert.equal((await call('DELETE', '/settings/users/00000000-0000-0000-0000-000000000000')).status, 404);
+    assert.equal((await call('DELETE', `/settings/users/${id}`)).status, 200);
+    assert.equal((await db.select().from(profiles).where(eq(profiles.id, id))).length, 0);
+    assert.equal((await db.select().from(userRoles).where(eq(userRoles.userId, id))).length, 0);
   } finally {
     await db.delete(profiles).where(eq(profiles.email, email));
     srv.close();
