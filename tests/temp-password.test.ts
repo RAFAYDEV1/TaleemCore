@@ -4,12 +4,14 @@ import { createLogin, passwordStillTemporary, setIdentityFetch, temporaryPasswor
 
 const reply = (body: object, ok = true) => setIdentityFetch(async () => new Response(JSON.stringify(body), { status: ok ? 200 : 400 }));
 
-test('temporary passwords are unique and only new emails get one', async () => {
-  assert.equal(new Set(Array.from({ length: 200 }, temporaryPassword)).size, 200);
-  reply({});
-  assert.match((await createLogin('a@b.pk'))!, /^Tc-.{10}$/);
+test('temporary passwords differ per user and only new emails get a sign-in', async () => {
+  assert.match(temporaryPassword('a'), /^Tc-.{10}$/);
+  assert.equal(temporaryPassword('a'), temporaryPassword('a'));
+  assert.notEqual(temporaryPassword('a'), temporaryPassword('b'));
+  reply({ localId: 'uid-1' });
+  assert.equal(await createLogin('a@b.pk', 'x'), 'uid-1');
   reply({ error: { message: 'EMAIL_EXISTS' } }, false);
-  assert.equal(await createLogin('a@b.pk'), null);
+  assert.equal(await createLogin('a@b.pk', 'x'), null);
 });
 
 test('the prompt ends once the password changes', async () => {

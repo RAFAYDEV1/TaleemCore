@@ -54,10 +54,7 @@ export async function refreshEmailVerified(): Promise<boolean> {
 }
 
 export async function signInWithEmail(email: string, password: string) {
-  const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-  // Accounts an admin created have had no verification mail yet.
-  if (!credential.user.emailVerified) await sendVerification(credential.user).catch(() => {});
-  return credential;
+  return signInWithEmailAndPassword(auth, email.trim(), password);
 }
 
 export async function resetPassword(email: string) {

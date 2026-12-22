@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useFormState } from '../lib/useFormState';
 import { useErp } from '../context/ErpContext';
+import { Modal } from './UiPrimitives';
 
 interface Props {
   campuses: { id: string; name: string }[];
@@ -12,8 +13,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
   const [users, setUsers] = useState<any[] | null>(null);
   const [records, setRecords] = useState<Record<string, { id: string; name: string; profileIds: string[] }[]>>({ parent: [], student: [], staff: [] });
   const [form, setForm, resetForm] = useFormState({ fullName: '', email: '', roleCode: 'teacher', campusIds: [] as string[] });
-  // Shown once: the password is not stored anywhere we can read it back.
-  const [added, setAdded] = useState<{ email: string; password: string } | null>(null);
+  const [removing, setRemoving] = useState<any | null>(null);
   const assignable = roles.filter((r) => r.code !== 'super_admin');
 
   const load = useCallback(async () => {
@@ -47,8 +47,9 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
     }
   };
 
-  const remove = async (u: any) => {
-    if (!window.confirm(`Delete ${u.fullName} (${u.email})? They lose access to your school. This cannot be undone.`)) return;
+  const remove = async () => {
+    const u = removing;
+    setRemoving(null);
     try {
       await apiFetch(`/api/settings/users/${u.id}`, { method: 'DELETE' });
       notify('User deleted.');
@@ -83,9 +84,8 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
     e.preventDefault();
     try {
       const res = await apiFetch('/api/settings/users', { method: 'POST', body: JSON.stringify(form) });
-      setAdded(res.temporaryPassword ? { email: form.email.trim().toLowerCase(), password: res.temporaryPassword } : null);
       if (res.loginError) notify('User added, but no temporary password could be made. Ask them to use "Create Account".', 'error');
-      else if (res.temporaryPassword) notify('User added. Give them the temporary password shown.');
+      else if (res.hasTemporaryPassword) notify('User added. Copy their temporary password from the list.');
       else notify('User added. They sign in with their own password, Google, or "Create Account".');
       resetForm();
       await load();
@@ -118,18 +118,6 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
         <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer">Add user</button>
       </form>
 
-      {added && (
-        <div role="status" className="bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-2">
-          <p className="font-semibold text-slate-900">Temporary password. Copy it now, it will not be shown again.</p>
-          <p className="font-mono break-all">{added.email} / {added.password}</p>
-          <p className="text-slate-600">At their first sign in they verify their email, then choose a new password.</p>
-          <div className="flex gap-3">
-            <button type="button" onClick={() => navigator.clipboard.writeText(`Sign in at ${window.location.origin}\nEmail: ${added.email}\nTemporary password: ${added.password}`).then(() => notify('Copied.'), () => notify('Could not copy. Select the text instead.', 'error'))} className="text-indigo-800 font-medium cursor-pointer">Copy invitation</button>
-            <button type="button" onClick={() => setAdded(null)} className="text-slate-500 cursor-pointer">Dismiss</button>
-          </div>
-        </div>
-      )}
-
       <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
         <table className="w-full text-left">
           <thead>
@@ -142,7 +130,21 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
             {users?.map((u) => (
               <tr key={u.id}>
                 <td className="py-2.5 px-4 font-semibold">{u.fullName}</td>
-                <td className="py-2.5 px-4 font-mono text-slate-600">{u.email}</td>
+                <td className="py-2.5 px-4 font-mono text-slate-600">
+                  {u.email}
+                  {u.temporaryPassword && (
+                    <div className="mt-1 font-sans">
+                      <span aria-hidden="true" className="mr-2 tracking-widest">••••••••</span>
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard.writeText(u.temporaryPassword).then(() => notify('Temporary password copied.'), () => notify('Could not copy the password.', 'error'))}
+                        className="text-indigo-800 font-medium cursor-pointer"
+                      >
+                        Copy temporary password
+                      </button>
+                    </div>
+                  )}
+                </td>
                 <td className="py-2.5 px-4">
                   <select value={u.roleCode || ''} onChange={(e) => patch(u.id, { roleCode: e.target.value })} className="border border-slate-200 rounded px-2 py-1">
                     {!u.roleCode && <option value="">(none)</option>}
@@ -155,13 +157,25 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
                   <button onClick={() => patch(u.id, { isActive: !u.isActive })} className="text-indigo-800 font-medium cursor-pointer">
                     {u.isActive ? 'Deactivate' : 'Reactivate'}
                   </button>
-                  <button onClick={() => remove(u)} className="ml-3 text-rose-700 font-medium cursor-pointer">Delete</button>
+                  <button onClick={() => setRemoving(u)} className="ml-3 text-rose-700 font-medium cursor-pointer">Delete</button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      <Modal open={!!removing} onClose={() => setRemoving(null)} title="Delete user">
+        <div className="space-y-4 text-sm">
+          <p>
+            Delete <strong>{removing?.fullName}</strong> ({removing?.email})? They lose access to your school. This cannot be undone.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" autoFocus onClick={() => setRemoving(null)} className="px-4 py-2 border border-slate-200 rounded font-medium cursor-pointer">Cancel</button>
+            <button type="button" onClick={remove} className="px-4 py-2 bg-rose-700 text-white font-semibold rounded cursor-pointer">Delete</button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };
