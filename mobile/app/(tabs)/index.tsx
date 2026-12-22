@@ -1,11 +1,13 @@
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { Text, View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { api, signOut } from '../../src/client';
+import { todayPeriods } from '../../src/format';
 import { ChildSwitcher, usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
-import { Button, Card, Empty, Line, Loading, pkr, Screen, styles } from '../../src/ui';
+import { Avatar, Badge, Button, Card, colors, Empty, Loading, Notice, pkr, Ring, Screen, Stat, styles } from '../../src/ui';
 
 export default function Home() {
   const { role, bootstrap, campusId, setCampusId } = useSession();
@@ -24,68 +26,99 @@ export default function Home() {
   }
 
   return (
-    <Screen query={query}>
-      <Text style={styles.title}>{bootstrap.user.fullName}</Text>
-      <Text style={styles.muted}>{bootstrap.organization?.name}</Text>
+    <Screen query={query} title={`Hello, ${bootstrap.user.fullName.split(' ')[0]}`} subtitle={bootstrap.organization?.name}>
       {query.isLoading ? <Loading /> : null}
-
       <ChildSwitcher />
-      {student ? (
-        <>
-          <Card title={student.student.fullName}>
-            <Text style={styles.muted}>
-              {[student.student.className, student.student.sectionName].filter(Boolean).join(' · ')} · {student.student.admissionNumber}
-            </Text>
-            <View style={{ alignItems: 'center', padding: 8 }} accessible accessibilityLabel="Student ID QR code">
-              <QRCode value={student.student.qrPayload} size={140} />
-            </View>
-          </Card>
-          <Card title="At a glance">
-            <Line left="Attendance" right={`${student.attendanceSummary.attendanceRate}%`} tone={student.attendanceSummary.isLowAttendance ? 'danger' : 'ok'} />
-            <Line left="Fees due" right={pkr(student.fees.pendingBalance)} tone={student.fees.overdueCount ? 'danger' : undefined} />
-          </Card>
-        </>
-      ) : data && (role === 'student' || role === 'parent') ? (
-        <Empty text="No student is linked to this account yet." />
-      ) : null}
-
-      {role === 'teacher' && data ? (
-        <>
-          <Card title="Today">
-            {data.timetable.filter((t: any) => t.dayOfWeek === new Date().getDay()).map((t: any) => (
-              <Line key={t.id} left={`${t.periodCode} · ${t.subjectName}`} right={`${t.className} ${t.sectionName}`} />
-            ))}
-            {data.timetable.every((t: any) => t.dayOfWeek !== new Date().getDay()) ? <Text style={styles.muted}>No classes today.</Text> : null}
-          </Card>
-          <Card>
-            <Line left="Homework waiting to be graded" right={data.ungradedSubmissionsCount ?? 0} />
-          </Card>
-        </>
-      ) : null}
+      {student ? <Family student={student} /> : data && (role === 'student' || role === 'parent') ? <Empty icon="person-outline" text="No student is linked to this account yet." /> : null}
+      {role === 'teacher' && data ? <Teacher data={data} /> : null}
 
       {role === 'admin' && data?.kpis ? (
         <>
-          {bootstrap.campuses.length > 1 ? (
-            <View style={styles.wrap}>
-              {bootstrap.campuses.map((c: any) => (
-                <Button key={c.id} kind="chip" title={c.name} selected={(campusId ?? bootstrap.user.activeCampusId) === c.id} onPress={() => switchCampus(c.id)} />
-              ))}
-            </View>
-          ) : null}
           <Card title={data.campus?.name}>
-            <Line left="Active students" right={data.kpis.activeStudents} />
-            <Line left="Active teachers" right={data.kpis.activeTeachers} />
-            <Line left="Attendance rate" right={`${data.kpis.attendanceRate}%`} />
-            <Line left="Collected" right={pkr(data.kpis.totalCollected)} tone="ok" />
-            <Line left="Outstanding" right={pkr(data.kpis.outstandingFees)} />
-            <Line left="Overdue challans" right={data.kpis.overdueChallansCount} tone={data.kpis.overdueChallansCount ? 'danger' : undefined} />
-            <Line left="Pending approvals" right={data.kpis.pendingApprovalsCount} />
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+              <Ring percent={data.kpis.attendanceRate} tone="primary" />
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={styles.heading}>Attendance rate</Text>
+                <Text style={styles.muted}>{data.kpis.activeStudents} students · {data.kpis.activeTeachers} teachers</Text>
+              </View>
+            </View>
+            {bootstrap.campuses.length > 1 ? (
+              <View style={styles.wrap}>
+                {bootstrap.campuses.map((c: any) => (
+                  <Button key={c.id} kind="chip" title={c.name} selected={(campusId ?? bootstrap.user.activeCampusId) === c.id} onPress={() => switchCampus(c.id)} />
+                ))}
+              </View>
+            ) : null}
           </Card>
+          <View style={styles.wrap}>
+            <Stat icon="cash-outline" tone="ok" label="Collected" value={pkr(data.kpis.totalCollected)} />
+            <Stat icon="hourglass-outline" tone="warn" label="Outstanding" value={pkr(data.kpis.outstandingFees)} />
+            <Stat icon="alert-circle-outline" tone={data.kpis.overdueChallansCount ? 'danger' : 'neutral'} label="Overdue challans" value={data.kpis.overdueChallansCount} />
+            <Stat icon="document-text-outline" label="Pending approvals" value={data.kpis.pendingApprovalsCount} onPress={() => router.navigate('/approvals')} />
+          </View>
         </>
       ) : null}
 
-      {error ? <Text style={styles.muted}>{error}</Text> : null}
-      <Button title="Sign out" kind="plain" onPress={signOut} />
+      {error ? <Notice tone="danger" text={error} /> : null}
+      <Button title="Sign out" kind="plain" icon="log-out-outline" onPress={signOut} />
     </Screen>
+  );
+}
+
+function Family({ student }: { student: any }) {
+  const { student: profile, attendanceSummary: attendance, fees, academics } = student;
+  const classLabel = [profile.className, profile.sectionName].filter(Boolean).join(' · ');
+  return (
+    <>
+      <Card>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Avatar name={profile.fullName} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.heading}>{profile.fullName}</Text>
+            <Text style={styles.muted}>{classLabel}</Text>
+          </View>
+        </View>
+      </Card>
+      <View style={styles.wrap}>
+        <Stat icon="calendar-outline" tone={attendance.isLowAttendance ? 'danger' : 'ok'} label="Attendance" value={`${attendance.attendanceRate}%`} onPress={() => router.navigate('/attendance')} />
+        <Stat icon="wallet-outline" tone={fees.overdueCount ? 'danger' : 'primary'} label="Fees due" value={pkr(fees.pendingBalance)} onPress={() => router.navigate('/fees')} />
+      </View>
+      <Schedule periods={todayPeriods<any>(academics?.timetable ?? [])} detail={(t) => t.classroomCode} />
+      <Card title="Student ID">
+        <View style={{ alignItems: 'center', gap: 10 }} accessible accessibilityLabel="Student ID QR code">
+          <QRCode value={profile.qrPayload} size={140} color={colors.text} />
+          <Text style={styles.muted}>{profile.admissionNumber}</Text>
+        </View>
+      </Card>
+    </>
+  );
+}
+
+function Teacher({ data }: { data: any }) {
+  const periods = todayPeriods<any>(data.timetable);
+  return (
+    <>
+      <View style={styles.wrap}>
+        <Stat icon="time-outline" label="Classes today" value={periods.length} />
+        <Stat icon="create-outline" tone={data.ungradedSubmissionsCount ? 'warn' : 'ok'} label="To be graded" value={data.ungradedSubmissionsCount ?? 0} onPress={() => router.navigate('/classes')} />
+      </View>
+      <Button title="Take attendance" icon="checkmark-circle-outline" onPress={() => router.navigate('/classes')} />
+      <Schedule periods={periods} detail={(t) => `${t.className} ${t.sectionName}`} />
+    </>
+  );
+}
+
+function Schedule({ periods, detail }: { periods: any[]; detail: (t: any) => string | undefined }) {
+  return (
+    <Card title="Today">
+      {periods.length === 0 ? <Text style={styles.muted}>No classes today.</Text> : null}
+      {periods.map((t) => (
+        <View key={t.id} style={styles.row}>
+          <Badge status={String(t.periodCode)} tone="primary" />
+          <Text style={[styles.text, { flex: 1 }]}>{t.subjectName}</Text>
+          <Text style={styles.muted}>{detail(t)}</Text>
+        </View>
+      ))}
+    </Card>
   );
 }

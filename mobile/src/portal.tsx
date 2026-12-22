@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { View } from 'react-native';
 import { api } from './client';
 import { useSession } from './session';
-import { Button, styles } from './ui';
+import { Button, Card, styles } from './ui';
 
 /** The role's aggregate feed. For students and parents, `student` is the person being viewed. */
 export function usePortal() {
@@ -20,10 +20,12 @@ export function ChildSwitcher() {
   const items: { id: string; fullName: string }[] | undefined = list.data?.children;
   if (!items || items.length < 2) return null;
   return (
-    <View style={styles.wrap}>
-      {items.map((c, i) => (
-        <Button key={c.id} kind="chip" title={c.fullName} selected={childId ? childId === c.id : i === 0} onPress={() => setChildId(c.id)} />
-      ))}
-    </View>
+    <Card>
+      <View style={styles.wrap}>
+        {items.map((c, i) => (
+          <Button key={c.id} kind="chip" title={c.fullName} selected={childId ? childId === c.id : i === 0} onPress={() => setChildId(c.id)} />
+        ))}
+      </View>
+    </Card>
   );
 }

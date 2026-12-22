@@ -6,7 +6,7 @@ import { usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
 import { mergeRegister } from '../../src/outbox';
-import { Button, Card, Empty, Field, Line, Loading, Screen, styles } from '../../src/ui';
+import { Avatar, Badge, Button, Card, Empty, Field, Loading, Notice, Screen, styles } from '../../src/ui';
 
 const STATUSES = ['present', 'absent', 'late', 'leave'];
 const today = () => {
@@ -19,17 +19,21 @@ export default function Classes() {
   const [sectionId, setSectionId] = useState<string>();
   const sections = [...new Map<string, any>((data?.assignedClasses ?? []).map((c: any) => [c.sectionId, c])).values()];
   return (
-    <Screen query={query}>
-      <Text style={styles.title}>Attendance</Text>
-      {sections.length === 0 ? <Empty text="No classes assigned." /> : null}
-      <View style={styles.wrap}>
-        {sections.map((c) => (
-          <Button key={c.sectionId} kind="chip" title={`${c.className} ${c.sectionName}`} selected={sectionId === c.sectionId} onPress={() => setSectionId(c.sectionId)} />
-        ))}
-      </View>
+    <Screen query={query} title="My classes" subtitle="Attendance, grading and leave">
+      {query.isLoading ? <Loading /> : null}
+      {data && sections.length === 0 ? <Empty text="No classes assigned." /> : null}
+      {sections.length ? (
+        <Card title="Take attendance">
+          <View style={styles.wrap}>
+            {sections.map((c) => (
+              <Button key={c.sectionId} kind="chip" title={`${c.className} ${c.sectionName}`} selected={sectionId === c.sectionId} onPress={() => setSectionId(c.sectionId)} />
+            ))}
+          </View>
+        </Card>
+      ) : null}
       {sectionId ? <Register key={`${sectionId}|${today()}`} sectionId={sectionId} date={today()} /> : null}
 
-      <Text style={styles.title}>Grade homework</Text>
+      <Text style={styles.section}>Grade homework</Text>
       {(data?.submissions ?? []).filter((s: any) => s.marksAwarded === null).map((s: any) => (
         <Grade key={s.id} submission={s} assignment={data.assignments.find((a: any) => a.id === s.assignmentId)} />
       ))}
@@ -77,10 +81,14 @@ function Register({ sectionId, date }: { sectionId: string; date: string }) {
   if (!roster.data) return <Empty text={roster.error?.message ?? 'Connect to the internet to load this class.'} />;
   return (
     <Card title={date}>
-      <Button title="Mark all present" kind="plain" onPress={() => setMarks(Object.fromEntries(students.map((s) => [s.studentId, 'present'])))} />
+      <Button title="Mark all present" kind="soft" icon="checkmark-done-outline" onPress={() => setMarks(Object.fromEntries(students.map((s) => [s.studentId, 'present'])))} />
       {students.map((s) => (
-        <View key={s.studentId} style={{ gap: 4 }}>
-          <Text style={styles.text}>{s.rollNumber ? `${s.rollNumber}. ` : ''}{s.fullName}</Text>
+        <View key={s.studentId} style={{ gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Avatar name={s.fullName} size={34} />
+            <Text style={[styles.text, { flex: 1 }]}>{s.rollNumber ? `${s.rollNumber}. ` : ''}{s.fullName}</Text>
+            {statusOf(s) ? <Badge status={statusOf(s)} /> : null}
+          </View>
           <View style={styles.wrap}>
             {STATUSES.map((status) => (
               <Button key={status} kind="chip" title={status} selected={statusOf(s) === status} onPress={() => setMarks((m) => ({ ...m, [s.studentId]: status }))} />
@@ -89,7 +97,7 @@ function Register({ sectionId, date }: { sectionId: string; date: string }) {
         </View>
       ))}
       <Button title="Save attendance" disabled={!students.some((s) => marks[s.studentId] !== undefined)} onPress={save} />
-      {notice ? <Text style={styles.muted} accessibilityLiveRegion="polite">{notice}</Text> : null}
+      {notice ? <Notice text={notice} /> : null}
     </Card>
   );
 }
@@ -119,7 +127,7 @@ function Grade({ submission, assignment }: { submission: any; assignment: any })
       <Field label={`Marks out of ${max}`} value={marks} onChangeText={setMarks} keyboardType="decimal-pad" />
       <Field label="Feedback" value={feedback} onChangeText={setFeedback} />
       <Button title="Save grade" disabled={!valid} onPress={save} />
-      {error ? <Text style={styles.muted}>{error}</Text> : null}
+      {error ? <Notice tone="danger" text={error} /> : null}
     </Card>
   );
 }
@@ -152,9 +160,12 @@ function Leave() {
       <Field label="To (YYYY-MM-DD)" value={endDate} onChangeText={setEnd} />
       <Field label="Reason" value={reason} onChangeText={setReason} />
       <Button title="Send request" disabled={!employeeId || !reason.trim() || !isDate(startDate) || !isDate(endDate) || endDate < startDate} onPress={apply} />
-      {notice ? <Text style={styles.muted}>{notice}</Text> : null}
+      {notice ? <Notice text={notice} /> : null}
       {(data?.leaveApplications ?? []).slice(0, 5).map((l: any) => (
-        <Line key={l.id} left={`${l.startDate} to ${l.endDate}`} right={l.status} />
+        <View key={l.id} style={styles.row}>
+          <Text style={[styles.text, { flex: 1 }]}>{l.startDate} to {l.endDate}</Text>
+          <Badge status={l.status} />
+        </View>
       ))}
     </Card>
   );

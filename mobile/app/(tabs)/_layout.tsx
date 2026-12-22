@@ -1,7 +1,7 @@
+import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
-import { Text } from 'react-native';
 import { useSession } from '../../src/session';
-import { colors } from '../../src/ui';
+import { colors, IconName } from '../../src/ui';
 
 export default function TabsLayout() {
   const { role } = useSession();
@@ -10,18 +10,22 @@ export default function TabsLayout() {
   const tab = (name: string, title: string, icon: string, visible = true) => (
     <Tabs.Screen
       name={name}
-      options={{ title, href: visible ? undefined : null, tabBarIcon: () => <Text style={{ fontSize: 18 }} importantForAccessibility="no">{icon}</Text> }}
+      options={{
+        title,
+        href: visible ? undefined : null,
+        tabBarIcon: ({ focused, color }) => <Ionicons name={(focused ? icon : `${icon}-outline`) as IconName} size={22} color={color as string} />,
+      }}
     />
   );
   return (
-    <Tabs screenOptions={{ tabBarActiveTintColor: colors.primary }}>
-      {tab('index', 'Home', '🏠')}
-      {tab('attendance', 'Attendance', '🗓️', family)}
-      {tab('fees', 'Fees', '💳', family)}
-      {tab('academics', 'Academics', '📚', family)}
-      {tab('classes', 'Classes', '✅', role === 'teacher')}
-      {tab('approvals', 'Approvals', '📝', role === 'admin')}
-      {tab('inbox', 'Inbox', '🔔')}
+    <Tabs screenOptions={{ headerShown: false, tabBarActiveTintColor: colors.primary, tabBarInactiveTintColor: colors.muted, tabBarStyle: { backgroundColor: colors.card, borderTopColor: colors.border } }}>
+      {tab('index', 'Home', 'home')}
+      {tab('attendance', 'Attendance', 'calendar', family)}
+      {tab('fees', 'Fees', 'wallet', family)}
+      {tab('academics', 'Academics', 'book', family)}
+      {tab('classes', 'Classes', 'checkmark-circle', role === 'teacher')}
+      {tab('approvals', 'Approvals', 'document-text', role === 'admin')}
+      {tab('inbox', 'Inbox', 'notifications')}
     </Tabs>
   );
 }

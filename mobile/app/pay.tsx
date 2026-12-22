@@ -1,10 +1,10 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
 import { api } from '../src/client';
 import { usePortal } from '../src/portal';
 import { queryClient } from '../src/query';
-import { Button, Card, Field, Line, pkr, Screen, styles } from '../src/ui';
+import { Button, Card, Field, Notice, pkr, Screen, styles } from '../src/ui';
 
 const PROVIDERS = [
   { id: 'jazzcash', label: 'JazzCash', flag: 'jazzcashEnabled' },
@@ -50,14 +50,11 @@ export default function Pay() {
     });
 
   return (
-    <Screen>
-      <Card title={title}>
-        <Line left="Amount" right={pkr(amount)} />
-      </Card>
+    <Screen title={pkr(amount)} subtitle={`Paying ${title}`}>
       {paid ? (
-        <Text style={styles.heading} accessibilityLiveRegion="polite">Payment received.</Text>
+        <Notice tone="ok" text="Payment received." />
       ) : (
-        <>
+        <Card title="Pay with">
           <View style={styles.wrap}>
             {PROVIDERS.filter((p) => flags[p.flag]).map((p) => (
               <Button key={p.id} kind="chip" title={p.label} selected={provider === p.id} disabled={!!token} onPress={() => setProvider(p.id)} />
@@ -70,9 +67,9 @@ export default function Pay() {
           ) : (
             <Button title={`Confirm ${pkr(amount)}`} disabled={busy || (wallet && pin.length < 4)} onPress={confirm} />
           )}
-        </>
+        </Card>
       )}
-      {notice ? <Text style={[styles.text, { color: '#b91c1c' }]} accessibilityLiveRegion="polite">{notice}</Text> : null}
+      {notice ? <Notice tone="danger" text={notice} /> : null}
       <Button title={paid ? 'Done' : 'Cancel'} kind="plain" onPress={() => router.back()} />
     </Screen>
   );

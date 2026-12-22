@@ -4,13 +4,13 @@ import { api } from '../../src/client';
 import { usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
-import { Button, Card, day, Empty, Line, pkr, Screen, styles } from '../../src/ui';
+import { Button, Card, day, Empty, IconBubble, Line, Loading, Notice, pkr, Screen, styles } from '../../src/ui';
 
 const QUEUES = [
-  { key: 'leaves', type: 'leave', permission: 'attendance.approve', title: (x: any) => `${x.applicantType} leave`, detail: (x: any) => `${x.startDate} to ${x.endDate} · ${x.reason}` },
-  { key: 'corrections', type: 'correction', permission: 'attendance.approve', title: (x: any) => `Correction: ${x.targetLabel}`, detail: (x: any) => x.reason },
-  { key: 'expenses', type: 'expense', permission: 'accounting.manage', title: (x: any) => x.title, detail: (x: any) => `${pkr(x.amount)} · ${x.description ?? ''}` },
-  { key: 'admissions', type: 'admission', permission: 'admissions.manage', title: (x: any) => `${x.firstName} ${x.lastName}`, detail: (x: any) => `${x.applicationNo} · ${x.stage}` },
+  { key: 'leaves', icon: 'calendar-outline' as const, type: 'leave', permission: 'attendance.approve', title: (x: any) => `${x.applicantType} leave`, detail: (x: any) => `${x.startDate} to ${x.endDate} · ${x.reason}` },
+  { key: 'corrections', icon: 'create-outline' as const, type: 'correction', permission: 'attendance.approve', title: (x: any) => `Correction: ${x.targetLabel}`, detail: (x: any) => x.reason },
+  { key: 'expenses', icon: 'cash-outline' as const, type: 'expense', permission: 'accounting.manage', title: (x: any) => x.title, detail: (x: any) => `${pkr(x.amount)} · ${x.description ?? ''}` },
+  { key: 'admissions', icon: 'person-add-outline' as const, type: 'admission', permission: 'admissions.manage', title: (x: any) => `${x.firstName} ${x.lastName}`, detail: (x: any) => `${x.applicationNo} · ${x.stage}` },
 ];
 
 export default function Approvals() {
@@ -43,15 +43,22 @@ export default function Approvals() {
   const rows = queues.flatMap((q) => (data?.pendingApprovals?.[q.key] ?? []).map((item: any) => ({ q, item }))).filter((r) => !decided.includes(r.item.id));
 
   return (
-    <Screen query={query}>
-      {error ? <Text style={[styles.text, { color: '#b91c1c' }]} accessibilityLiveRegion="polite">{error}</Text> : null}
-      {data && rows.length === 0 ? <Empty text="Nothing waiting for your approval." /> : null}
+    <Screen query={query} title="Approvals" subtitle={data ? `${rows.length} waiting for you` : undefined}>
+      {query.isLoading ? <Loading /> : null}
+      {error ? <Notice tone="danger" text={error} /> : null}
+      {data && rows.length === 0 ? <Empty icon="checkmark-done-outline" text="Nothing waiting for your approval." /> : null}
       {rows.map(({ q, item }) => (
-        <Card key={item.id} title={q.title(item)}>
-          <Text style={styles.text}>{q.detail(item)}</Text>
+        <Card key={item.id}>
+          <View style={{ flexDirection: 'row', gap: 12 }}>
+            <IconBubble icon={q.icon} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.heading}>{q.title(item)}</Text>
+              <Text style={styles.muted}>{q.detail(item)}</Text>
+            </View>
+          </View>
           <View style={styles.row}>
-            <Button title="Approve" onPress={() => ask(q.type, item.id, 'approved', q.title(item))} />
-            <Button title="Reject" kind="danger" onPress={() => ask(q.type, item.id, 'rejected', q.title(item))} />
+            <Button title="Approve" grow icon="checkmark" onPress={() => ask(q.type, item.id, 'approved', q.title(item))} />
+            <Button title="Reject" grow icon="close" kind="soft" onPress={() => ask(q.type, item.id, 'rejected', q.title(item))} />
           </View>
         </Card>
       ))}
