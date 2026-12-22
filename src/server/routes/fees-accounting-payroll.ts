@@ -1231,21 +1231,24 @@ feesAccountingPayrollRouter.post('/fees/gateway/1bill-inquiry', async (req: ErpR
       return;
     }
 
-    const rows = await db
-      .select({ invoice: invoices, student: students })
+    // shortcut: a consumer ID is a hash, so every challan's number is compared here; store the ID in a column if a school passes ~50k challans.
+    const keys = await db
+      .select({ id: invoices.id, invoiceNumber: invoices.invoiceNumber, studentId: invoices.studentId, campusId: invoices.campusId })
       .from(invoices)
-      .innerJoin(students, eq(invoices.studentId, students.id))
-      .where(eq(invoices.organizationId, ctx.organizationId))
-      .orderBy(desc(invoices.createdAt))
-      .limit(400);
-
-    const matched = rows.find((r) => {
-      if (!canUserPayInvoice(ctx, r.student.id, r.invoice.campusId)) return false;
-      const consumerId = deriveOneBillConsumerId(r.invoice.invoiceNumber, r.invoice.id);
-      if (digitsOnly && consumerId === digitsOnly) return true;
-      if (r.invoice.invoiceNumber.toLowerCase() === rawQuery.toLowerCase()) return true;
-      return false;
-    });
+      .where(eq(invoices.organizationId, ctx.organizationId));
+    const key = keys.find(
+      (k) =>
+        canUserPayInvoice(ctx, k.studentId, k.campusId) &&
+        (k.invoiceNumber.toLowerCase() === rawQuery.toLowerCase() ||
+          (digitsOnly !== '' && deriveOneBillConsumerId(k.invoiceNumber, k.id) === digitsOnly)),
+    );
+    const [matched] = key
+      ? await db
+          .select({ invoice: invoices, student: students })
+          .from(invoices)
+          .innerJoin(students, eq(invoices.studentId, students.id))
+          .where(eq(invoices.id, key.id))
+      : [];
 
     if (!matched) {
       res.status(404).json({ error: 'No matching fee challan found for this 1-Bill Consumer ID or Challan Number.' });

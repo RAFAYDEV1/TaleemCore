@@ -95,11 +95,12 @@ export const AttendanceModule: React.FC = () => {
 
   const handleSaveStudentAtt = async () => {
     try {
-      await apiFetch('/api/attendance/students/bulk', {
+      const res = await apiFetch('/api/attendance/students/bulk', {
         method: 'POST',
         body: JSON.stringify({ date: dateStr, entries: stuRoster }),
       });
-      notify('Student attendance saved.');
+      if (res.smsFailed) notify(`Attendance saved, but ${res.smsFailed} absence SMS could not be sent.`, 'error');
+      else notify(res.smsSent ? `Attendance saved. ${res.smsSent} absence SMS sent.` : 'Student attendance saved.');
       await loadRoster();
     } catch (err: any) {
       notify(err.message, 'error');
