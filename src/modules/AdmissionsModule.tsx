@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useFormState } from '../lib/useFormState';
 import { UserPlus, CheckCircle, ArrowRightCircle } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, KpiCard } from '../components/UiPrimitives';
@@ -16,7 +17,7 @@ export const AdmissionsModule: React.FC = () => {
   const campusClasses = (bootstrap?.classes || []).filter((c) => c.campusId === activeCampusId);
   const campusSections = (bootstrap?.sections || []).filter((s) => s.campusId === activeCampusId);
 
-  const [form, setForm] = useState({
+  const [form, setForm, resetForm] = useFormState({
     stage: 'application',
     firstName: '',
     lastName: '',
@@ -58,7 +59,7 @@ export const AdmissionsModule: React.FC = () => {
       });
       notify('Admission record saved.');
       setAddOpen(false);
-      setForm({ ...form, firstName: '', lastName: '', fatherName: '', guardianPhone: '', bFormNumber: '' });
+      resetForm();
       await load();
     } catch (err: any) {
       notify(err.message, 'error');

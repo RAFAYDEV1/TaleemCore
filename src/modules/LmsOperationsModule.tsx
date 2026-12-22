@@ -17,6 +17,7 @@ import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal } from '../components/UiPrimitives';
 import { formatDateShort, formatPKR } from '../lib/formatters';
 import { authFetch } from '../lib/firebase';
+import { useFormState } from '../lib/useFormState';
 
 // ============================================================================
 // LMS MODULE (HOMEWORK, MATERIALS, AUTO-GRADED QUIZZES)
@@ -35,7 +36,7 @@ export const LmsModule: React.FC = () => {
   const subMap = Object.fromEntries((bootstrap?.subjects || []).map((s) => [s.id, s.name]));
   const secMap = Object.fromEntries(campusSections.map((s) => [s.id, `${classMap[s.classId]} ${s.name}`]));
 
-  const [hwForm, setHwForm] = useState({ sectionId: '', subjectId: '', title: '', instructions: '', maxMarks: '15' });
+  const [hwForm, setHwForm, resetHwForm] = useFormState({ sectionId: '', subjectId: '', title: '', instructions: '', maxMarks: '15' });
   const [matForm, setMatForm] = useState({
     classId: '',
     subjectId: '',
@@ -79,6 +80,7 @@ export const LmsModule: React.FC = () => {
       notify('Homework assignment published.');
       setHwOpen(false);
       await load();
+      resetHwForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -500,8 +502,8 @@ export const LibraryModule: React.FC = () => {
   const [data, setData] = useState<any>({ books: [], issues: [] });
   const [bookOpen, setBookOpen] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
-  const [bookForm, setBookForm] = useState({ title: '', author: '', category: 'Science', isbn: '', totalCopies: '5', shelfLocation: 'Rack A-1' });
-  const [issueForm, setIssueForm] = useState({ bookId: '', borrowerName: '', dueDate: '2026-12-01' });
+  const [bookForm, setBookForm, resetBookForm] = useFormState({ title: '', author: '', category: 'Science', isbn: '', totalCopies: '5', shelfLocation: 'Rack A-1' });
+  const [issueForm, setIssueForm, resetIssueForm] = useFormState({ bookId: '', borrowerName: '', dueDate: '2026-12-01' });
 
   const load = useCallback(async () => {
     try {
@@ -523,6 +525,7 @@ export const LibraryModule: React.FC = () => {
       notify('Book cataloged.');
       setBookOpen(false);
       await load();
+      resetBookForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -538,6 +541,7 @@ export const LibraryModule: React.FC = () => {
       notify('Book issued.');
       setIssueOpen(false);
       await load();
+      resetIssueForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -643,7 +647,7 @@ export const TransportModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify } = useErp();
   const [data, setData] = useState<any>({ routes: [], allocations: [] });
   const [routeOpen, setRouteOpen] = useState(false);
-  const [form, setForm] = useState({ name: '', vehicleRegNo: '', driverName: '', driverPhone: '', monthlyFee: '5500' });
+  const [form, setForm, resetForm] = useFormState({ name: '', vehicleRegNo: '', driverName: '', driverPhone: '', monthlyFee: '5500' });
 
   const load = useCallback(async () => {
     try {
@@ -665,6 +669,7 @@ export const TransportModule: React.FC = () => {
       notify('Transport route added.');
       setRouteOpen(false);
       await load();
+      resetForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -754,8 +759,8 @@ export const InventoryModule: React.FC = () => {
   const [data, setData] = useState<any>({ items: [], transactions: [], purchaseOrders: [] });
   const [itemOpen, setItemOpen] = useState(false);
   const [txnOpen, setTxnOpen] = useState(false);
-  const [itemForm, setItemForm] = useState({ sku: '', name: '', category: 'Stationery', unit: 'pcs', currentStock: '10', minStockLevel: '5' });
-  const [txnForm, setTxnForm] = useState({ itemId: '', txnType: 'stock_in', quantity: '5', allocatedTo: '', remarks: '' });
+  const [itemForm, setItemForm, resetItemForm] = useFormState({ sku: '', name: '', category: 'Stationery', unit: 'pcs', currentStock: '10', minStockLevel: '5' });
+  const [txnForm, setTxnForm, resetTxnForm] = useFormState({ itemId: '', txnType: 'stock_in', quantity: '5', allocatedTo: '', remarks: '' });
 
   const load = useCallback(async () => {
     try {
@@ -777,6 +782,7 @@ export const InventoryModule: React.FC = () => {
       notify('Inventory item added.');
       setItemOpen(false);
       await load();
+      resetItemForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -792,6 +798,7 @@ export const InventoryModule: React.FC = () => {
       notify('Stock balance updated.');
       setTxnOpen(false);
       await load();
+      resetTxnForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }

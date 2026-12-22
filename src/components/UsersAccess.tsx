@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useFormState } from '../lib/useFormState';
 import { useErp } from '../context/ErpContext';
 
 interface Props {
@@ -9,7 +10,7 @@ interface Props {
 export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
   const { apiFetch, notify } = useErp();
   const [users, setUsers] = useState<any[] | null>(null);
-  const [form, setForm] = useState({ fullName: '', email: '', roleCode: 'teacher', campusIds: [] as string[] });
+  const [form, setForm, resetForm] = useFormState({ fullName: '', email: '', roleCode: 'teacher', campusIds: [] as string[] });
   const assignable = roles.filter((r) => r.code !== 'super_admin');
 
   const load = useCallback(async () => {
@@ -37,7 +38,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
     try {
       await apiFetch('/api/settings/users', { method: 'POST', body: JSON.stringify(form) });
       notify('User added. They can now sign in with this email (it must be verified).');
-      setForm({ ...form, fullName: '', email: '' });
+      resetForm();
       await load();
     } catch (err: any) {
       notify(err.message, 'error');

@@ -3,6 +3,7 @@ import { Save, CheckCircle, XCircle, QrCode, Sliders, AlertTriangle, Clock, Scan
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal } from '../components/UiPrimitives';
 import { formatDateShort } from '../lib/formatters';
+import { useFormState } from '../lib/useFormState';
 
 const WEEKDAYS = [
   { id: 1, label: 'Mon' },
@@ -54,7 +55,7 @@ export const AttendanceModule: React.FC = () => {
   const [kioskLogs, setKioskLogs] = useState<any[]>([]);
 
   const [leaveOpen, setLeaveOpen] = useState(false);
-  const [leaveForm, setLeaveForm] = useState({
+  const [leaveForm, setLeaveForm, resetLeaveForm] = useFormState({
     applicantType: 'student',
     leaveType: 'medical',
     startDate: '2026-11-16',
@@ -199,6 +200,7 @@ export const AttendanceModule: React.FC = () => {
       notify('Leave application submitted.');
       setLeaveOpen(false);
       await loadRoster();
+      resetLeaveForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }

@@ -4,6 +4,7 @@ import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, PrintSheetModal, KpiCard } from '../components/UiPrimitives';
 import { GatewayCheckoutModal, type GatewayChallanTarget, type PakistaniGatewayProvider } from '../components/GatewayCheckoutModal';
 import { formatPKR, formatDateShort } from '../lib/formatters';
+import { useFormState } from '../lib/useFormState';
 
 interface ExtraFeeItem {
   description: string;
@@ -39,7 +40,7 @@ export const FeesModule: React.FC = () => {
   const [printReceipt, setPrintReceipt] = useState<any | null>(null);
   const [structModalOpen, setStructModalOpen] = useState(false);
 
-  const [genForm, setGenForm] = useState({
+  const [genForm, setGenForm, resetGenForm] = useFormState({
     challanType: 'monthly' as 'monthly' | 'exam' | 'admission' | 'custom',
     targetMode: 'campus' as 'campus' | 'class' | 'section' | 'student',
     feeStructureId: '',
@@ -57,7 +58,7 @@ export const FeesModule: React.FC = () => {
   const [lastGenerated, setLastGenerated] = useState<any[]>([]);
   const [generating, setGenerating] = useState(false);
 
-  const [payForm, setPayForm] = useState({ amount: '', paymentMethod: 'cash', accountId: '', notes: '' });
+  const [payForm, setPayForm, resetPayForm] = useFormState({ amount: '', paymentMethod: 'cash', accountId: '', notes: '' });
 
   const [structForm, setStructForm] = useState({
     name: '',
@@ -228,6 +229,7 @@ export const FeesModule: React.FC = () => {
         }.`,
       );
       await load();
+      resetGenForm();
     } catch (err: any) {
       notify(err.message, 'error');
     } finally {
@@ -294,6 +296,7 @@ export const FeesModule: React.FC = () => {
       notify(`Receipt ${res.payment.receiptNumber} recorded!`);
       setPayTarget(null);
       await load();
+      resetPayForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
