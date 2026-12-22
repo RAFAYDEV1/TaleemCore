@@ -174,6 +174,10 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
     isRead: n.isRead,
   }));
 
+  const subjectRows = await db.select().from(subjects).where(eq(subjects.organizationId, ctx.organizationId));
+  const subjectNames = new Map(subjectRows.map((x) => [x.id, x.name]));
+  const named = <T extends { subjectId: string }>(rows: T[]) => rows.map((x) => ({ ...x, subjectName: subjectNames.get(x.subjectId) || '—' }));
+
   return {
     portal: 'student' as const,
     student: {
@@ -207,10 +211,11 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
       recentPayments: pays,
     },
     academics: {
-      timetable: tt,
-      assignments: hw,
+      timetable: named(tt),
+      assignments: named(hw),
       submissions: subs,
-      quizzes: quizList,
+      // Answers stay on the server: it does the grading.
+      quizzes: named(quizList).map((q) => ({ ...q, questions: q.questions.map(({ correctOptionIndex: _answer, ...rest }) => rest) })),
       quizAttempts: attempts,
       reportCards: reports,
       libraryIssues: books,
@@ -444,8 +449,13 @@ mobilePortalRouter.get('/mobile/teacher', async (req: ErpRequest, res) => {
       isRead: n.isRead,
     }));
 
+    const submitterIds = [...new Set(submissions.map((x) => x.studentId))];
+    const submitters = submitterIds.length ? await db.select().from(students).where(inArray(students.id, submitterIds)) : [];
+    const submitterNames = new Map(submitters.map((x) => [x.id, `${x.firstName} ${x.lastName}`]));
+
     res.json({
       portal: 'teacher',
+      submissions: submissions.map((x) => ({ ...x, studentName: submitterNames.get(x.studentId) || '—' })),
       teacher: {
         ...teacher,
         fullName: `${teacher.firstName} ${teacher.lastName}`,

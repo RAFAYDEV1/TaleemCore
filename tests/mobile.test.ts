@@ -165,3 +165,15 @@ test('push drops unregistered tokens and sends each direct notification once', {
   await addNotification({ recipientProfileId: userA });
   await dispatchPendingPushes(); // must not throw
 });
+
+test('student payload names subjects and never ships quiz answers', { skip }, async () => {
+  const { academics } = (await call('a', '/mobile/student')).body;
+  assert.ok(academics.timetable.every((t: any) => t.subjectName));
+  assert.ok(academics.quizzes.every((q: any) => q.questions.every((x: any) => !('correctOptionIndex' in x))));
+});
+
+test('teacher payload lists submissions with the student name', { skip }, async () => {
+  const { submissions } = (await call('a', '/mobile/teacher')).body;
+  assert.ok(Array.isArray(submissions));
+  assert.ok(submissions.every((s: any) => s.studentName));
+});
