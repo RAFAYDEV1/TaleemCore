@@ -66,6 +66,8 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
         linkedStudentIds: ctx.linkedStudentIds,
       },
       organization: org,
+      // Raise to force old mobile builds to update after a breaking API change.
+      minAppVersion: process.env.MIN_APP_VERSION || null,
       campuses: visibleCampuses,
       academicYears: years,
       classes: orgClasses,

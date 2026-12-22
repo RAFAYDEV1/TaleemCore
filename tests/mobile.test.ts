@@ -10,7 +10,7 @@ import {
   organizations, campuses, academicYears, students, notifications, notificationReads, deviceTokens, studentAttendance, invoices,
 } from '../src/db/schema.ts';
 import { mobilePortalRouter } from '../src/server/routes/mobile-portal.ts';
-import { dispatchPendingPushes, sendPushToProfiles, setPushSender } from '../src/server/push.ts';
+import { dispatchPendingPushes, expoSender, sendPushToProfiles, setPushSender } from '../src/server/push.ts';
 import { visibleNotificationsFor } from '../src/server/notifications.ts';
 
 const [org] = await db.select().from(organizations).where(eq(organizations.isDemo, true)).limit(1);
@@ -176,4 +176,20 @@ test('teacher payload lists submissions with the student name', { skip }, async 
   const { submissions } = (await call('a', '/mobile/teacher')).body;
   assert.ok(Array.isArray(submissions));
   assert.ok(submissions.every((s: any) => s.studentName));
+});
+
+test('expo sender reports only unregistered devices as dead', async () => {
+  const real = globalThis.fetch;
+  let sent: any;
+  globalThis.fetch = (async (_url: any, init: any) => {
+    sent = JSON.parse(init.body);
+    return new Response(JSON.stringify({ data: [{ status: 'ok' }, { status: 'error', details: { error: 'DeviceNotRegistered' } }, { status: 'error', details: { error: 'MessageRateExceeded' } }] }));
+  }) as typeof fetch;
+  try {
+    assert.deepEqual(await expoSender(['a', 'b', 'c'], { title: 't', body: 'b' }), ['b']);
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1].to, 'b');
+  } finally {
+    globalThis.fetch = real;
+  }
 });

@@ -1,34 +1,43 @@
 import { and, eq, gt, inArray, isNull, isNotNull, or } from 'drizzle-orm';
-import { getMessaging } from 'firebase-admin/messaging';
 import { db } from '../db/index.ts';
 import { deviceTokens, notifications, profiles, roles, userRoles } from '../db/schema.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
 import { visibleNotificationsFor } from './notifications.ts';
 
 type Payload = { title: string; body: string; data?: Record<string, string> };
 /** Sends to the tokens and returns the ones the provider no longer knows. */
 type Sender = (tokens: string[], payload: Payload) => Promise<string[]>;
 
-const DEAD = ['messaging/registration-token-not-registered', 'messaging/invalid-registration-token'];
 // Safe to fan out to a whole audience: no names or amounts. Fee and approval notices are never broadcast.
 const BROADCAST_EVENTS = ['ANNOUNCEMENT', 'EXAM_PUBLISHED'];
 
-const fcmSender: Sender = async (tokens, { title, body, data }) => {
-  const res = await getMessaging(adminAuth.app).sendEachForMulticast({ tokens, notification: { title, body }, data });
-  return tokens.filter((_, i) => DEAD.includes(res.responses[i]?.error?.code ?? ''));
+// Expo's push service fronts both APNs and FCM, so one token type works for iOS and Android.
+export const expoSender: Sender = async (tokens, { title, body, data }) => {
+  const dead: string[] = [];
+  for (let i = 0; i < tokens.length; i += 100) {
+    const batch = tokens.slice(i, i + 100);
+    const res = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(batch.map((to) => ({ to, title, body, data }))),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`Expo push failed: ${res.status}`);
+    const { data: tickets } = (await res.json()) as { data: { details?: { error?: string } }[] };
+    dead.push(...batch.filter((_, n) => tickets[n]?.details?.error === 'DeviceNotRegistered'));
+  }
+  return dead;
 };
 
-let send = fcmSender;
+let send: Sender = expoSender;
 export const setPushSender = (s: Sender) => { send = s; };
 
 export async function sendPushToProfiles(profileIds: string[], payload: Payload): Promise<void> {
   try {
     if (!profileIds.length) return;
     const tokens = (await db.select({ token: deviceTokens.token }).from(deviceTokens).where(inArray(deviceTokens.profileId, profileIds))).map((r) => r.token);
-    for (let i = 0; i < tokens.length; i += 500) {
-      const dead = await send(tokens.slice(i, i + 500), payload);
-      if (dead.length) await db.delete(deviceTokens).where(inArray(deviceTokens.token, dead));
-    }
+    if (!tokens.length) return;
+    const dead = await send(tokens, payload);
+    if (dead.length) await db.delete(deviceTokens).where(inArray(deviceTokens.token, dead));
   } catch (err) {
     console.error('Push send failed:', err);
   }

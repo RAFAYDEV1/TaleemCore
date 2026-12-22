@@ -1,0 +1,90 @@
+import { useQuery } from '@tanstack/react-query';
+import Constants from 'expo-constants';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { createContext, ReactNode, useContext, useEffect, useState } from 'react';
+import { AppState } from 'react-native';
+import { api, outbox, signOut } from './client';
+import { auth } from './firebase';
+import { registerForPush } from './push';
+import { can, roleGroup, versionLessThan } from './rules';
+import { Button, Loading, Message } from './ui';
+import SignIn from './SignIn';
+
+type Session = {
+  bootstrap: any;
+  role: NonNullable<ReturnType<typeof roleGroup>>;
+  uid: string;
+  can: (permission: string) => boolean;
+  campusId?: string;
+  setCampusId: (id: string) => void;
+  childId?: string;
+  setChildId: (id: string) => void;
+};
+
+const Context = createContext<Session | null>(null);
+export const useSession = () => useContext(Context)!;
+
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  useEffect(() => onAuthStateChanged(auth, setUser), []);
+  if (user === undefined) return <Loading />;
+  return user ? <SignedIn key={user.uid} uid={user.uid}>{children}</SignedIn> : <SignIn />;
+}
+
+function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
+  const [campusId, setCampusId] = useState<string>();
+  const [childId, setChildId] = useState<string>();
+  const boot = useQuery({ queryKey: [uid, 'bootstrap'], queryFn: () => api('/session/bootstrap') });
+  const role = boot.data ? roleGroup(boot.data.user.effectiveRole) : null;
+
+  useEffect(() => {
+    if (!role) return;
+    registerForPush(api).catch(() => {});
+    outbox.flush(uid).catch(() => {});
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        outbox.flush(uid).catch(() => {});
+        boot.refetch();
+      }
+    });
+    return () => sub.remove();
+  }, [role, uid]);
+
+  const signOutButton = <Button title="Sign out" kind="plain" onPress={signOut} />;
+  if (!boot.data) {
+    if (!boot.error) return <Loading />;
+    return (
+      <Message title="Couldn't load your account" text={boot.error.message}>
+        <Button title="Try again" onPress={() => boot.refetch()} />
+        {signOutButton}
+      </Message>
+    );
+  }
+  const minimum = boot.data.minAppVersion;
+  if (minimum && versionLessThan(Constants.expoConfig?.version ?? '0', minimum)) {
+    return <Message title="Update required" text="Please install the latest version of the app to continue." />;
+  }
+  if (!role) {
+    return (
+      <Message title="Use the web portal" text="The mobile app supports students, parents, teachers and school administrators.">
+        {signOutButton}
+      </Message>
+    );
+  }
+  return (
+    <Context.Provider
+      value={{
+        bootstrap: boot.data,
+        role,
+        uid,
+        can: (permission) => can(boot.data.user.permissions, permission),
+        campusId,
+        setCampusId,
+        childId,
+        setChildId,
+      }}
+    >
+      {children}
+    </Context.Provider>
+  );
+}
