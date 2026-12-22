@@ -15,6 +15,7 @@ export default function TabsLayout() {
     { name: 'academics', title: 'Academics', icon: 'book', visible: family },
     { name: 'classes', title: 'Classes', icon: 'checkmark-circle', visible: role === 'teacher' },
     { name: 'approvals', title: 'Approvals', icon: 'document-text', visible: role === 'admin' },
+    { name: 'logs', title: 'Logs', icon: 'list', visible: role === 'admin' },
     { name: 'inbox', title: 'Notices', icon: 'notifications', badge: unread, visible: true },
   ];
   return (
