@@ -34,6 +34,7 @@ import {
 } from '../../db/schema.ts';
 import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
 import { deriveOneBillConsumerId, resolveGatewayFlags } from '../paymentGateways.ts';
+import { visibleNotificationsFor, visibleToUser } from '../notifications.ts';
 
 export const mobilePortalRouter = Router();
 
@@ -199,17 +200,7 @@ mobilePortalRouter.get('/mobile/student', async (req: ErpRequest, res) => {
       });
     }
 
-    const mappedPersisted = orgNotifs
-      .filter((n) => {
-        const lbl = (n.recipientLabel || '').toLowerCase();
-        return (
-          !n.recipientProfileId ||
-          n.recipientProfileId === ctx.profileId ||
-          lbl.includes('student') ||
-          lbl.includes('all') ||
-          lbl.includes(student.admissionNumber.toLowerCase())
-        );
-      })
+    const mappedPersisted = visibleNotificationsFor({ effectiveRole: 'student', profileId: ctx.profileId }, orgNotifs, [student.admissionNumber])
       .map((n) => ({
         id: n.id,
         category: categorizeNotification(n.eventCode),
@@ -406,11 +397,7 @@ mobilePortalRouter.get('/mobile/teacher', async (req: ErpRequest, res) => {
       });
     }
 
-    const teacherNotifs = orgNotifs
-      .filter((n) => {
-        const lbl = (n.recipientLabel || '').toLowerCase();
-        return !lbl || lbl.includes('teacher') || lbl.includes('staff') || lbl.includes('all');
-      })
+    const teacherNotifs = visibleNotificationsFor({ effectiveRole: 'teacher', profileId: ctx.profileId }, orgNotifs, [])
       .map((n) => ({
         id: n.id,
         category: categorizeNotification(n.eventCode),
@@ -629,18 +616,7 @@ mobilePortalRouter.get('/mobile/notifications', async (req: ErpRequest, res) => 
       .orderBy(desc(notifications.createdAt))
       .limit(60);
 
-    const mapped = rows
-      .filter((n) => {
-        if (ctx.effectiveRole === 'student' || ctx.effectiveRole === 'parent') {
-          const lbl = (n.recipientLabel || '').toLowerCase();
-          return !lbl || lbl.includes('all') || lbl.includes('student') || lbl.includes('parent') || n.recipientProfileId === ctx.profileId;
-        }
-        if (ctx.effectiveRole === 'teacher') {
-          const lbl = (n.recipientLabel || '').toLowerCase();
-          return !lbl || lbl.includes('all') || lbl.includes('teacher') || lbl.includes('staff') || n.recipientProfileId === ctx.profileId;
-        }
-        return true;
-      })
+    const mapped = (await visibleToUser(ctx, rows))
       .map((n) => ({
         ...n,
         category: categorizeNotification(n.eventCode),

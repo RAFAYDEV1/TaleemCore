@@ -43,6 +43,7 @@ import { writeAuditLog } from '../audit.ts';
 import { dispatchSmsNotification, getSmsGatewayStatus, normalizePhoneE164 } from '../sms.ts';
 import { deriveOneBillConsumerId, resolveGatewayFlags } from '../paymentGateways.ts';
 import { todayPK } from '../../lib/today.ts';
+import { visibleToUser } from '../notifications.ts';
 
 export const operationsPortalsSettingsRouter = Router();
 
@@ -655,7 +656,7 @@ operationsPortalsSettingsRouter.get(
         .orderBy(desc(notifications.createdAt))
         .limit(50);
 
-      res.json({ announcements: ann, notifications: notifs });
+      res.json({ announcements: ann, notifications: await visibleToUser(ctx, notifs) });
     } catch (err) {
       console.error('Communications fetch error:', err);
       res.status(500).json({ error: 'Unable to load announcements & notifications.' });

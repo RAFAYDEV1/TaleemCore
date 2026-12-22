@@ -27,6 +27,7 @@ import {
 } from '../../db/schema.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
+import { visibleToUser } from '../notifications.ts';
 
 export const sessionDashboardRouter = Router();
 
@@ -42,7 +43,7 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       db.select().from(sections).where(eq(sections.organizationId, oid)).orderBy(asc(sections.name)),
       db.select().from(subjects).where(eq(subjects.organizationId, oid)).orderBy(asc(subjects.name)),
       db.select().from(roles).where(eq(roles.organizationId, oid)),
-      db.select().from(notifications).where(eq(notifications.organizationId, oid)).orderBy(desc(notifications.createdAt)).limit(12),
+      db.select().from(notifications).where(eq(notifications.organizationId, oid)).orderBy(desc(notifications.createdAt)).limit(60),
     ]);
 
     const visibleCampuses = ctx.orgWideAccess
@@ -71,7 +72,7 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       sections: orgSections,
       subjects: orgSubjects,
       roles: orgRoles,
-      notifications: recentNotifs,
+      notifications: (await visibleToUser(ctx, recentNotifs)).slice(0, 12),
     });
   } catch (err) {
     console.error('Bootstrap error:', err);
