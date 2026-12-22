@@ -36,7 +36,7 @@ export interface SchoolSettingsConfig {
   autoApplyLateFee?: boolean;
   challanInstructions: string;
   notificationChannels: { inApp: boolean; email: boolean; sms: boolean; whatsapp: boolean };
-  paymentGateways: { jazzcashConfigured: boolean; easypaisaConfigured: boolean; bank1LinkConfigured: boolean };
+  paymentGateways: { jazzcashConfigured: boolean; easypaisaConfigured: boolean; bank1LinkConfigured: boolean; saved?: boolean };
 }
 
 export interface FeeCategoryConfig {

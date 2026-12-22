@@ -53,9 +53,10 @@ export default function Home() {
             ) : null}
           </Card>
           <View style={styles.wrap}>
-            <Stat icon="cash-outline" tone="ok" label="Collected" value={pkr(data.kpis.totalCollected)} />
-            <Stat icon="hourglass-outline" tone="warn" label="Outstanding" value={pkr(data.kpis.outstandingFees)} />
-            <Stat icon="alert-circle-outline" tone={data.kpis.overdueChallansCount ? 'danger' : 'neutral'} label="Overdue challans" value={data.kpis.overdueChallansCount} />
+            {/* null means this role may not see fees */}
+            {data.kpis.totalCollected != null ? <Stat icon="cash-outline" tone="ok" label="Collected" value={pkr(data.kpis.totalCollected)} /> : null}
+            {data.kpis.outstandingFees != null ? <Stat icon="hourglass-outline" tone="warn" label="Outstanding" value={pkr(data.kpis.outstandingFees)} /> : null}
+            {data.kpis.overdueChallansCount != null ? <Stat icon="alert-circle-outline" tone={data.kpis.overdueChallansCount ? 'danger' : 'neutral'} label="Overdue challans" value={data.kpis.overdueChallansCount} /> : null}
             <Stat icon="document-text-outline" label="Pending approvals" value={data.kpis.pendingApprovalsCount} onPress={() => router.navigate('/approvals')} />
           </View>
         </>
@@ -81,7 +82,7 @@ function Family({ student }: { student: any }) {
         </View>
       </Card>
       <View style={styles.wrap}>
-        <Stat icon="calendar-outline" tone={attendance.isLowAttendance ? 'danger' : 'ok'} label="Attendance" value={`${attendance.attendanceRate}%`} onPress={() => router.navigate('/attendance')} />
+        <Stat icon="calendar-outline" tone={attendance.isLowAttendance ? 'danger' : 'ok'} label="Attendance" value={attendance.attendanceRate == null ? '—' : `${attendance.attendanceRate}%`} onPress={() => router.navigate('/attendance')} />
         <Stat icon="wallet-outline" tone={fees.overdueCount ? 'danger' : 'primary'} label="Fees due" value={pkr(fees.pendingBalance)} onPress={() => router.navigate('/fees')} />
       </View>
       <Schedule periods={todayPeriods<any>(academics?.timetable ?? [])} detail={(t) => t.classroomCode} />

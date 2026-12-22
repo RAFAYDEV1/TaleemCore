@@ -15,6 +15,8 @@ export interface GatewayChannelFlags {
   jazzcashConfigured: boolean;
   easypaisaConfigured: boolean;
   bank1LinkConfigured: boolean;
+  /** Set once an administrator has chosen, so "all off" is a choice and not the default. */
+  saved?: boolean;
 }
 
 export function resolveGatewayFlags(raw?: Partial<GatewayChannelFlags> | null): {
@@ -29,10 +31,7 @@ export function resolveGatewayFlags(raw?: Partial<GatewayChannelFlags> | null): 
 } {
   // Built-in checkout & 1-Bill settlement are active by default so schools/parents can pay immediately,
   // unless an administrator explicitly disables a channel or live merchant keys are supplied.
-  const hasAnyExplicitTrue = Boolean(
-    raw?.jazzcashConfigured || raw?.easypaisaConfigured || raw?.bank1LinkConfigured,
-  );
-  const allUnconfiguredDefault = !raw || (!raw.jazzcashConfigured && !raw.easypaisaConfigured && !raw.bank1LinkConfigured && !hasAnyExplicitTrue);
+  const allUnconfiguredDefault = !raw?.saved && !raw?.jazzcashConfigured && !raw?.easypaisaConfigured && !raw?.bank1LinkConfigured;
 
   return {
     jazzcashEnabled: allUnconfiguredDefault ? true : Boolean(raw?.jazzcashConfigured),

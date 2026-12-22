@@ -1,11 +1,10 @@
 import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Alert } from 'react-native';
 import { formatDate } from '../../src/format';
 import { usePortal } from '../../src/portal';
 import { useSession } from '../../src/session';
 import { useSubmit } from '../../src/submit';
-import { Badge, Button, Card, Empty, Field, Line, Loading, Notice, Page, styles, Text, useToast } from '../../src/ui';
+import { Badge, Button, Card, confirm, Empty, Field, Line, Loading, Notice, Page, styles, Text, useToast } from '../../src/ui';
 
 export default function Homework() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -19,10 +18,9 @@ export default function Homework() {
   const submission = student.academics.submissions.find((s: any) => s.assignmentId === id);
 
   const send = () =>
-    Alert.alert('Submit homework?', "You can't change your answer after submitting.", [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Submit', onPress: async () => (await submit(`/lms/assignments/${id}/submit`, { submissionText: text })) && toast('Homework submitted') },
-    ]);
+    confirm('Submit homework?', "You can't change your answer after submitting.", 'Submit', async () => {
+      if (await submit(`/lms/assignments/${id}/submit`, { submissionText: text })) toast('Homework submitted');
+    });
 
   return (
     <Page query={query}>

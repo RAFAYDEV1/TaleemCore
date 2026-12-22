@@ -1,5 +1,6 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
-import { eq, and, desc, asc, inArray, like, sql } from 'drizzle-orm';
+import { eq, and, or, desc, asc, inArray, like, lte, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   admissionApplications,
@@ -17,14 +18,72 @@ import {
   bookIssues,
   libraryBooks,
   transportRoutes,
-  classes,
   sections,
+  academicYears,
 } from '../../db/schema.ts';
-import { type ErpRequest, requirePermission } from '../rbac.ts';
+import { type ErpRequest, type ErpUserContext, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog, sanitizeCsvCell } from '../audit.ts';
+import { checkIds, isoDate, Refused, sendError } from '../guard.ts';
+import { campusSection, nextRollNumber, type Tx } from '../scope.ts';
 import { todayPK } from '../../lib/today.ts';
 
 export const admissionsStudentsRouter = Router();
+checkIds(admissionsStudentsRouter, 'id');
+
+const birthDate = (value: unknown, who = ''): string => {
+  const date = isoDate(value);
+  if (!date || date > todayPK() || date < '1950-01-01') throw new Refused(400, `${who}A valid date of birth is required.`);
+  return date;
+};
+const genderOf = (value: unknown, who = ''): string => {
+  const gender = String(value || 'male').trim().toLowerCase();
+  if (gender !== 'male' && gender !== 'female') throw new Refused(400, `${who}Gender must be male or female.`);
+  return gender;
+};
+
+type NewStudent = Omit<typeof students.$inferInsert, 'id' | 'organizationId' | 'campusId' | 'admissionNumber' | 'admissionDate'> & { admissionNumber?: string };
+type NewGuardian = Omit<typeof guardians.$inferInsert, 'id' | 'organizationId'>;
+
+/** Creates students with their guardian and a place in the section. Every way of adding a student goes through here. */
+async function enrol(tx: Tx, ctx: ErpUserContext, section: typeof sections.$inferSelect, people: { student: NewStudent; guardian: NewGuardian }[]) {
+  const nextNumber = await numbering(tx, ctx.organizationId, 'admission');
+  let roll = Number(await nextRollNumber(tx, ctx.activeAcademicYearId, section.id));
+  const org = { organizationId: ctx.organizationId };
+  const rows = people.map((p) => ({ ...p, studentId: crypto.randomUUID(), guardianId: crypto.randomUUID() }));
+  const created = await tx
+    .insert(students)
+    .values(
+      rows.map((r) => ({
+        ...r.student,
+        ...org,
+        id: r.studentId,
+        campusId: ctx.activeCampusId,
+        admissionNumber: r.student.admissionNumber || nextNumber(),
+        admissionDate: todayPK(),
+      })),
+    )
+    .returning();
+  await tx.insert(guardians).values(rows.map((r) => ({ ...r.guardian, ...org, id: r.guardianId })));
+  await tx.insert(studentGuardians).values(rows.map((r) => ({ ...org, studentId: r.studentId, guardianId: r.guardianId, relationship: 'father', isPrimary: true })));
+  const enrollments = await tx
+    .insert(studentEnrollments)
+    .values(
+      rows.map((r) => ({
+        ...org,
+        campusId: ctx.activeCampusId,
+        studentId: r.studentId,
+        academicYearId: ctx.activeAcademicYearId,
+        classId: section.classId,
+        sectionId: section.id,
+        rollNumber: String(roll++).padStart(2, '0'),
+        enrollmentDate: todayPK(),
+        status: 'active',
+        isCurrent: true,
+      })),
+    )
+    .returning();
+  return { student: created[0], enrollment: enrollments[0] };
+}
 
 // ============================================================================
 // ADMISSIONS PIPELINE
@@ -55,7 +114,7 @@ admissionsStudentsRouter.get(
 );
 
 /** Returns a generator for the next admission or application numbers. Holds a per-school lock until the transaction ends. */
-async function numbering(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], orgId: string, kind: 'admission' | 'application') {
+async function numbering(tx: Tx, orgId: string, kind: 'admission' | 'application') {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'numbering:' + orgId}))`);
   const [org] = await tx.select({ prefix: organizations.admissionPrefix }).from(organizations).where(eq(organizations.id, orgId));
   const year = todayPK().slice(0, 4);
@@ -79,6 +138,10 @@ admissionsStudentsRouter.post(
         res.status(400).json({ error: 'Missing required applicant or guardian fields.' });
         return;
       }
+      const dateOfBirth = birthDate(b.dateOfBirth);
+      const gender = genderOf(b.gender);
+      const fee = Number(b.admissionFeeAmount ?? 15000);
+      if (!(fee >= 0 && fee < 1e9)) throw new Refused(400, 'Admission fee must be 0 or more.');
       const created = await db.transaction(async (tx) => {
         const appNo = (await numbering(tx, ctx.organizationId, 'application'))();
         const [row] = await tx
@@ -91,8 +154,8 @@ admissionsStudentsRouter.post(
             applicationNo: appNo,
             firstName: String(b.firstName).trim(),
             lastName: String(b.lastName).trim(),
-            gender: String(b.gender || 'male'),
-            dateOfBirth: String(b.dateOfBirth || '2015-01-01'),
+            gender,
+            dateOfBirth,
             bFormNumber: b.bFormNumber ? String(b.bFormNumber) : null,
             previousSchool: b.previousSchool ? String(b.previousSchool) : null,
             targetClassId: String(b.targetClassId),
@@ -104,9 +167,9 @@ admissionsStudentsRouter.post(
             guardianCnic: b.guardianCnic ? String(b.guardianCnic) : null,
             address: String(b.address || 'Lahore'),
             city: String(b.city || 'Lahore'),
-            status: b.stage === 'inquiry' ? 'new' : String(b.status || 'new'),
+            status: 'new',
             admissionFeePaid: Boolean(b.admissionFeePaid),
-            admissionFeeAmount: String(Number(b.admissionFeeAmount || 15000).toFixed(2)),
+            admissionFeeAmount: fee.toFixed(2),
             statusLogs: [
               {
                 from: null,
@@ -135,8 +198,7 @@ admissionsStudentsRouter.post(
 
       res.status(201).json({ application: created });
     } catch (err) {
-      console.error('Create admission error:', err);
-      res.status(500).json({ error: 'Unable to create admission inquiry/application.' });
+      sendError(res, err, 'Create admission error', 'Unable to create admission inquiry/application.');
     }
   },
 );
@@ -164,7 +226,9 @@ admissionsStudentsRouter.patch(
         return;
       }
 
-      const nextStatus = req.body.status || existing.status;
+      const nextStatus = String(req.body.status || existing.status);
+      if (existing.status === 'enrolled') throw new Refused(409, 'This applicant is already enrolled. Make changes on the student record.');
+      if (!['new', 'under_review', 'documents_required', 'approved', 'rejected'].includes(nextStatus)) throw new Refused(400, 'Unknown application status.');
       const logs = [
         ...existing.statusLogs,
         {
@@ -187,8 +251,10 @@ admissionsStudentsRouter.patch(
           statusLogs: logs,
           updatedAt: new Date(),
         })
-        .where(eq(admissionApplications.id, existing.id))
+        // Checked again here, so an enrolment finishing at this moment is not undone.
+        .where(and(eq(admissionApplications.id, existing.id), eq(admissionApplications.status, existing.status)))
         .returning();
+      if (!updated) throw new Refused(409, 'This application was just changed by someone else. Reload and try again.');
 
       await writeAuditLog({
         organizationId: ctx.organizationId,
@@ -205,8 +271,7 @@ admissionsStudentsRouter.patch(
 
       res.json({ application: updated });
     } catch (err) {
-      console.error('Update admission error:', err);
-      res.status(500).json({ error: 'Unable to update admission application.' });
+      sendError(res, err, 'Update admission error', 'Unable to update admission application.');
     }
   },
 );
@@ -217,112 +282,48 @@ admissionsStudentsRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const sectionId = String(req.body?.sectionId || '');
-      if (!sectionId) {
-        res.status(400).json({ error: 'Target section is required to enroll applicant.' });
-        return;
-      }
-
       const result = await db.transaction(async (tx) => {
         const [app] = await tx
           .select()
           .from(admissionApplications)
           .where(
             and(
-              eq(admissionApplications.id, req.params.id),
+              eq(admissionApplications.id, String(req.params.id)),
               eq(admissionApplications.organizationId, ctx.organizationId),
               eq(admissionApplications.campusId, ctx.activeCampusId),
             ),
           )
-          .limit(1);
+          .for('update');
+        if (!app) throw new Refused(404, 'Application not found.');
+        if (app.status === 'enrolled') throw new Refused(409, 'Applicant has already been enrolled.');
+        if (app.status !== 'approved') throw new Refused(409, 'Approve the application before enrolling the applicant.');
+        const section = await campusSection(tx, ctx.organizationId, ctx.activeCampusId, req.body?.sectionId);
 
-        if (!app) {
-          throw new Error('NOT_FOUND');
-        }
-        if (app.status === 'enrolled') {
-          throw new Error('ALREADY_ENROLLED');
-        }
-
-        const [sec] = await tx
-          .select()
-          .from(sections)
-          .where(and(eq(sections.id, sectionId), eq(sections.organizationId, ctx.organizationId)))
-          .limit(1);
-        if (!sec) {
-          throw new Error('INVALID_SECTION');
-        }
-
-        const admNo = (await numbering(tx, ctx.organizationId, 'admission'))();
-
-        const [student] = await tx
-          .insert(students)
-          .values({
-            organizationId: ctx.organizationId,
-            campusId: ctx.activeCampusId,
-            admissionApplicationId: app.id,
-            admissionNumber: admNo,
-            firstName: app.firstName,
-            lastName: app.lastName,
-            gender: app.gender,
-            dateOfBirth: app.dateOfBirth,
-            bFormNumber: app.bFormNumber,
-            previousSchool: app.previousSchool,
-            admissionDate: todayPK(),
-            address: app.address,
-            city: app.city,
-            emergencyContact: app.guardianPhone,
-            status: 'active',
-          })
-          .returning();
-
-        const [guardian] = await tx
-          .insert(guardians)
-          .values({
-            organizationId: ctx.organizationId,
-            fullName: app.guardianName,
-            fatherName: app.fatherName,
-            motherName: app.motherName,
-            cnic: app.guardianCnic,
-            primaryPhone: app.guardianPhone,
-            email: app.guardianEmail,
-            address: app.address,
-          })
-          .returning();
-
-        await tx.insert(studentGuardians).values({
-          organizationId: ctx.organizationId,
-          studentId: student.id,
-          guardianId: guardian.id,
-          relationship: 'father',
-          isPrimary: true,
-        });
-
-        const secEnrs = await tx
-          .select({ id: studentEnrollments.id })
-          .from(studentEnrollments)
-          .where(
-            and(
-              eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
-              eq(studentEnrollments.sectionId, sec.id),
-            ),
-          );
-        const rollNo = String(secEnrs.length + 1).padStart(2, '0');
-
-        const [enrollment] = await tx
-          .insert(studentEnrollments)
-          .values({
-            organizationId: ctx.organizationId,
-            campusId: ctx.activeCampusId,
-            studentId: student.id,
-            academicYearId: ctx.activeAcademicYearId,
-            classId: sec.classId,
-            sectionId: sec.id,
-            rollNumber: rollNo,
-            enrollmentDate: todayPK(),
-            status: 'active',
-            isCurrent: true,
-          })
-          .returning();
+        const enrolled = await enrol(tx, ctx, section, [
+          {
+            student: {
+              admissionApplicationId: app.id,
+              firstName: app.firstName,
+              lastName: app.lastName,
+              gender: app.gender,
+              dateOfBirth: app.dateOfBirth,
+              bFormNumber: app.bFormNumber,
+              previousSchool: app.previousSchool,
+              address: app.address,
+              city: app.city,
+              emergencyContact: app.guardianPhone,
+            },
+            guardian: {
+              fullName: app.guardianName,
+              fatherName: app.fatherName,
+              motherName: app.motherName,
+              cnic: app.guardianCnic,
+              primaryPhone: app.guardianPhone,
+              email: app.guardianEmail,
+              address: app.address,
+            },
+          },
+        ]);
 
         await tx
           .update(admissionApplications)
@@ -330,19 +331,12 @@ admissionsStudentsRouter.post(
             status: 'enrolled',
             statusLogs: [
               ...app.statusLogs,
-              {
-                from: app.status,
-                to: 'enrolled',
-                by: ctx.fullName,
-                at: new Date().toISOString(),
-                remarks: `Enrolled as ${admNo}`,
-              },
+              { from: app.status, to: 'enrolled', by: ctx.fullName, at: new Date().toISOString(), remarks: `Enrolled as ${enrolled.student.admissionNumber}` },
             ],
             updatedAt: new Date(),
           })
           .where(eq(admissionApplications.id, app.id));
-
-        return { student, enrollment };
+        return enrolled;
       });
 
       await writeAuditLog({
@@ -358,21 +352,8 @@ admissionsStudentsRouter.post(
       });
 
       res.status(201).json(result);
-    } catch (err: any) {
-      if (err?.message === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Application not found.' });
-        return;
-      }
-      if (err?.message === 'ALREADY_ENROLLED') {
-        res.status(409).json({ error: 'Applicant has already been enrolled.' });
-        return;
-      }
-      if (err?.message === 'INVALID_SECTION') {
-        res.status(400).json({ error: 'Selected section does not exist.' });
-        return;
-      }
-      console.error('Convert admission error:', err);
-      res.status(500).json({ error: 'Unable to convert admission to enrolled student.' });
+    } catch (err) {
+      sendError(res, err, 'Convert admission error', 'Unable to convert admission to enrolled student.');
     }
   },
 );
@@ -525,21 +506,17 @@ admissionsStudentsRouter.get(
       const attRows = await db
         .select()
         .from(studentAttendance)
-        .where(eq(studentAttendance.studentId, student.id))
+        .where(and(eq(studentAttendance.studentId, student.id), lte(studentAttendance.attendanceDate, todayPK())))
         .orderBy(desc(studentAttendance.attendanceDate))
         .limit(30);
 
-      const invRows = await db
-        .select()
-        .from(invoices)
-        .where(eq(invoices.studentId, student.id))
-        .orderBy(desc(invoices.billingMonth));
-
-      const payRows = await db
-        .select()
-        .from(payments)
-        .where(eq(payments.studentId, student.id))
-        .orderBy(desc(payments.paymentDate));
+      const seesFees = hasPermission(ctx.permissions, 'fees.view');
+      const invRows = seesFees
+        ? await db.select().from(invoices).where(eq(invoices.studentId, student.id)).orderBy(desc(invoices.billingMonth))
+        : [];
+      const payRows = seesFees
+        ? await db.select().from(payments).where(eq(payments.studentId, student.id)).orderBy(desc(payments.paymentDate))
+        : [];
 
       const reportRows = await db
         .select()
@@ -597,92 +574,37 @@ admissionsStudentsRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const b = req.body;
+      const b = req.body ?? {};
       if (!b.firstName || !b.lastName || !b.sectionId || !b.guardianName || !b.guardianPhone) {
         res.status(400).json({ error: 'Student name, section, and guardian contact are required.' });
         return;
       }
-
-      const created = await db.transaction(async (tx) => {
-        const [sec] = await tx
-          .select()
-          .from(sections)
-          .where(and(eq(sections.id, b.sectionId), eq(sections.organizationId, ctx.organizationId)))
-          .limit(1);
-        if (!sec) throw new Error('INVALID_SECTION');
-
-        const admNo = b.admissionNumber || (await numbering(tx, ctx.organizationId, 'admission'))();
-
-        const [stu] = await tx
-          .insert(students)
-          .values({
-            organizationId: ctx.organizationId,
-            campusId: ctx.activeCampusId,
-            admissionNumber: admNo,
-            firstName: String(b.firstName).trim(),
-            lastName: String(b.lastName).trim(),
-            gender: String(b.gender || 'male'),
-            dateOfBirth: String(b.dateOfBirth || '2014-01-01'),
-            bFormNumber: b.bFormNumber || null,
-            bloodGroup: b.bloodGroup || null,
-            admissionDate: todayPK(),
-            address: String(b.address || 'Lahore'),
-            city: String(b.city || 'Lahore'),
-            emergencyContact: String(b.guardianPhone).trim(),
-            concessionIds: Array.isArray(b.concessionIds) ? b.concessionIds : [],
-          })
-          .returning();
-
-        const [g] = await tx
-          .insert(guardians)
-          .values({
-            organizationId: ctx.organizationId,
-            fullName: String(b.guardianName).trim(),
-            fatherName: String(b.guardianName).trim(),
-            cnic: b.guardianCnic || null,
-            primaryPhone: String(b.guardianPhone).trim(),
-            email: b.guardianEmail || null,
-            occupation: b.guardianOccupation || null,
-            address: String(b.address || 'Lahore'),
-          })
-          .returning();
-
-        await tx.insert(studentGuardians).values({
-          organizationId: ctx.organizationId,
-          studentId: stu.id,
-          guardianId: g.id,
-          relationship: 'father',
-          isPrimary: true,
-        });
-
-        const secEnrs = await tx
-          .select({ id: studentEnrollments.id })
-          .from(studentEnrollments)
-          .where(
-            and(
-              eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
-              eq(studentEnrollments.sectionId, sec.id),
-            ),
-          );
-        const rollNo = String(secEnrs.length + 1).padStart(2, '0');
-
-        const [enr] = await tx
-          .insert(studentEnrollments)
-          .values({
-            organizationId: ctx.organizationId,
-            campusId: ctx.activeCampusId,
-            studentId: stu.id,
-            academicYearId: ctx.activeAcademicYearId,
-            classId: sec.classId,
-            sectionId: sec.id,
-            rollNumber: rollNo,
-            enrollmentDate: todayPK(),
-            isCurrent: true,
-          })
-          .returning();
-
-        return { student: stu, enrollment: enr };
-      });
+      const address = String(b.address || 'Lahore');
+      const student = {
+        admissionNumber: b.admissionNumber ? String(b.admissionNumber).trim() : undefined,
+        firstName: String(b.firstName).trim(),
+        lastName: String(b.lastName).trim(),
+        gender: genderOf(b.gender),
+        dateOfBirth: birthDate(b.dateOfBirth),
+        bFormNumber: b.bFormNumber || null,
+        bloodGroup: b.bloodGroup || null,
+        address,
+        city: String(b.city || 'Lahore'),
+        emergencyContact: String(b.guardianPhone).trim(),
+        concessionIds: Array.isArray(b.concessionIds) ? b.concessionIds.map(String) : [],
+      };
+      const guardian = {
+        fullName: String(b.guardianName).trim(),
+        fatherName: String(b.guardianName).trim(),
+        cnic: b.guardianCnic || null,
+        primaryPhone: String(b.guardianPhone).trim(),
+        email: b.guardianEmail || null,
+        occupation: b.guardianOccupation || null,
+        address,
+      };
+      const created = await db.transaction(async (tx) =>
+        enrol(tx, ctx, await campusSection(tx, ctx.organizationId, ctx.activeCampusId, b.sectionId), [{ student, guardian }]),
+      );
 
       await writeAuditLog({
         organizationId: ctx.organizationId,
@@ -697,13 +619,8 @@ admissionsStudentsRouter.post(
       });
 
       res.status(201).json(created);
-    } catch (err: any) {
-      if (err?.message === 'INVALID_SECTION') {
-        res.status(400).json({ error: 'Invalid class section selected.' });
-        return;
-      }
-      console.error('Create student error:', err);
-      res.status(500).json({ error: 'Unable to create student record.' });
+    } catch (err) {
+      sendError(res, err, 'Create student error', 'Unable to create student record.', 'This admission number is already in use.');
     }
   },
 );
@@ -717,7 +634,7 @@ admissionsStudentsRouter.patch(
       const [existing] = await db
         .select()
         .from(students)
-        .where(and(eq(students.id, req.params.id), eq(students.organizationId, ctx.organizationId)))
+        .where(and(eq(students.id, req.params.id), eq(students.organizationId, ctx.organizationId), eq(students.campusId, ctx.activeCampusId)))
         .limit(1);
 
       if (!existing) {
@@ -725,12 +642,17 @@ admissionsStudentsRouter.patch(
         return;
       }
 
-      const b = req.body;
+      const b = req.body ?? {};
+      for (const field of ['firstName', 'lastName', 'emergencyContact']) {
+        if (b[field] !== undefined && !String(b[field] ?? '').trim()) throw new Refused(400, 'Name and emergency contact cannot be empty.');
+      }
       const [updated] = await db
         .update(students)
         .set({
           firstName: b.firstName ?? existing.firstName,
           lastName: b.lastName ?? existing.lastName,
+          gender: b.gender === undefined ? existing.gender : genderOf(b.gender),
+          dateOfBirth: b.dateOfBirth === undefined ? existing.dateOfBirth : birthDate(b.dateOfBirth),
           bFormNumber: b.bFormNumber ?? existing.bFormNumber,
           bloodGroup: b.bloodGroup ?? existing.bloodGroup,
           address: b.address ?? existing.address,
@@ -757,8 +679,7 @@ admissionsStudentsRouter.patch(
 
       res.json({ student: updated });
     } catch (err) {
-      console.error('Update student error:', err);
-      res.status(500).json({ error: 'Unable to update student details.' });
+      sendError(res, err, 'Update student error', 'Unable to update student details.');
     }
   },
 );
@@ -772,7 +693,7 @@ admissionsStudentsRouter.post(
       const [existing] = await db
         .select()
         .from(students)
-        .where(and(eq(students.id, req.params.id), eq(students.organizationId, ctx.organizationId)))
+        .where(and(eq(students.id, req.params.id), eq(students.organizationId, ctx.organizationId), eq(students.campusId, ctx.activeCampusId)))
         .limit(1);
 
       if (!existing) {
@@ -811,69 +732,56 @@ admissionsStudentsRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const { eventType, toCampusId, toSectionId, remarks } = req.body;
+      const { eventType, toCampusId, toSectionId, remarks } = req.body ?? {};
+      if (!['inter_campus_transfer', 'external_transfer', 'withdrawal'].includes(eventType)) throw new Refused(400, 'Choose a transfer or withdrawal.');
+      const internal = eventType === 'inter_campus_transfer';
+      if (internal && (!toCampusId || !toSectionId)) throw new Refused(400, 'Choose the new campus and section.');
 
       await db.transaction(async (tx) => {
         const [stu] = await tx
           .select()
           .from(students)
-          .where(and(eq(students.id, req.params.id), eq(students.organizationId, ctx.organizationId)))
-          .limit(1);
-        if (!stu) throw new Error('NOT_FOUND');
-
-        const tcNo =
-          eventType === 'external_transfer' || eventType === 'withdrawal'
-            ? `TC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`
-            : null;
+          .where(and(eq(students.id, String(req.params.id)), eq(students.organizationId, ctx.organizationId), eq(students.campusId, ctx.activeCampusId)))
+          .for('update');
+        if (!stu) throw new Refused(404, 'Student not found.');
+        if (stu.status !== 'active') throw new Refused(409, `This student is already ${stu.status}.`);
 
         await tx.insert(studentLifecycleEvents).values({
           organizationId: ctx.organizationId,
           studentId: stu.id,
-          eventType: String(eventType),
+          eventType,
           fromCampusId: stu.campusId,
-          toCampusId: toCampusId || null,
+          toCampusId: internal ? toCampusId : null,
           fromAcademicYearId: ctx.activeAcademicYearId,
-          tcNumber: tcNo,
+          tcNumber: internal ? null : `TC-${todayPK().slice(0, 4)}-${stu.admissionNumber}`,
           remarks: remarks || null,
           approvedBy: ctx.profileId,
           eventDate: todayPK(),
         });
 
-        if (eventType === 'inter_campus_transfer' && toCampusId && toSectionId) {
-          const [sec] = await tx.select().from(sections).where(eq(sections.id, toSectionId)).limit(1);
-          if (!sec) throw new Error('INVALID_SECTION');
-
-          await tx
-            .update(students)
-            .set({ campusId: toCampusId, updatedAt: new Date() })
-            .where(eq(students.id, stu.id));
-
+        if (internal) {
+          const sec = await campusSection(tx, ctx.organizationId, String(toCampusId), toSectionId);
+          await tx.update(students).set({ campusId: sec.campusId, updatedAt: new Date() }).where(eq(students.id, stu.id));
           await tx
             .update(studentEnrollments)
             .set({
-              campusId: toCampusId,
+              campusId: sec.campusId,
               classId: sec.classId,
               sectionId: sec.id,
+              rollNumber: await nextRollNumber(tx, ctx.activeAcademicYearId, sec.id),
             })
-            .where(
-              and(
-                eq(studentEnrollments.studentId, stu.id),
-                eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
-              ),
-            );
+            .where(and(eq(studentEnrollments.studentId, stu.id), eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId)));
         } else {
-          const newStatus = eventType === 'withdrawal' ? 'withdrawn' : 'transferred';
-          await tx
-            .update(students)
-            .set({ status: newStatus, updatedAt: new Date() })
-            .where(eq(students.id, stu.id));
+          const status = eventType === 'withdrawal' ? 'withdrawn' : 'transferred';
+          await tx.update(students).set({ status, updatedAt: new Date() }).where(eq(students.id, stu.id));
+          // This year, and next year too when already promoted.
           await tx
             .update(studentEnrollments)
-            .set({ status: newStatus, isCurrent: false })
+            .set({ status, isCurrent: false })
             .where(
               and(
                 eq(studentEnrollments.studentId, stu.id),
-                eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
+                or(eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId), eq(studentEnrollments.status, 'active')),
               ),
             );
         }
@@ -887,18 +795,13 @@ admissionsStudentsRouter.post(
         action: 'STUDENT_LIFECYCLE_EVENT',
         module: 'students',
         tableName: 'student_lifecycle_events',
-        recordId: req.params.id,
+        recordId: String(req.params.id),
         newValues: { eventType, toCampusId, remarks },
       });
 
       res.json({ ok: true });
-    } catch (err: any) {
-      if (err?.message === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Student not found.' });
-        return;
-      }
-      console.error('Transfer student error:', err);
-      res.status(500).json({ error: 'Unable to process student transfer/withdrawal.' });
+    } catch (err) {
+      sendError(res, err, 'Transfer student error', 'Unable to process student transfer/withdrawal.');
     }
   },
 );
@@ -909,81 +812,84 @@ admissionsStudentsRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const { studentIds, targetSectionId, targetAcademicYearId } = req.body;
+      const { studentIds, targetSectionId, targetAcademicYearId } = req.body ?? {};
       if (!Array.isArray(studentIds) || studentIds.length === 0 || !targetSectionId || !targetAcademicYearId) {
         res.status(400).json({ error: 'Students, target section, and target academic year are required.' });
         return;
       }
 
       const promotedCount = await db.transaction(async (tx) => {
-        const [sec] = await tx
-          .select()
-          .from(sections)
-          .where(and(eq(sections.id, targetSectionId), eq(sections.organizationId, ctx.organizationId)))
-          .limit(1);
-        if (!sec) throw new Error('INVALID_SECTION');
+        const years = await tx.select().from(academicYears).where(eq(academicYears.organizationId, ctx.organizationId));
+        const from = years.find((y) => y.id === ctx.activeAcademicYearId);
+        const to = years.find((y) => y.id === targetAcademicYearId);
+        if (!from || !to || to.startDate <= from.startDate) throw new Refused(400, 'Choose an academic year after the current one.');
+        const sec = await campusSection(tx, ctx.organizationId, ctx.activeCampusId, targetSectionId);
 
-        const existingInSec = await tx
-          .select({ id: studentEnrollments.id })
+        const ids = [...new Set(studentIds.map(String))];
+        const chosen = await tx
+          .select({ student: students, enrollmentId: studentEnrollments.id })
+          .from(students)
+          .innerJoin(studentEnrollments, and(eq(studentEnrollments.studentId, students.id), eq(studentEnrollments.academicYearId, from.id), eq(studentEnrollments.isCurrent, true)))
+          .where(and(inArray(students.id, ids), eq(students.campusId, ctx.activeCampusId), eq(students.status, 'active')))
+          .orderBy(asc(studentEnrollments.rollNumber))
+          .for('update');
+        if (chosen.length !== ids.length) throw new Refused(400, 'Only active students enrolled this year on this campus can be promoted.');
+        const already = await tx
+          .select({ studentId: studentEnrollments.studentId })
           .from(studentEnrollments)
-          .where(
-            and(
-              eq(studentEnrollments.academicYearId, targetAcademicYearId),
-              eq(studentEnrollments.sectionId, sec.id),
-            ),
-          );
-        let rollIdx = existingInSec.length;
+          .where(and(inArray(studentEnrollments.studentId, ids), eq(studentEnrollments.academicYearId, to.id)));
+        if (already.length) {
+          const names = chosen.filter((c) => already.some((a) => a.studentId === c.student.id)).map((c) => `${c.student.firstName} ${c.student.lastName}`);
+          throw new Refused(409, `Already enrolled in ${to.name}: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${names.length - 5} more` : ''}.`);
+        }
 
-        let count = 0;
-        for (const sid of studentIds) {
-          rollIdx += 1;
-          await tx
-            .update(studentEnrollments)
-            .set({ status: 'promoted', isCurrent: false })
-            .where(
-              and(
-                eq(studentEnrollments.studentId, sid),
-                eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
-              ),
-            );
-
-          await tx
-            .insert(studentEnrollments)
-            .values({
-              organizationId: ctx.organizationId,
-              campusId: sec.campusId,
-              studentId: sid,
-              academicYearId: targetAcademicYearId,
-              classId: sec.classId,
-              sectionId: sec.id,
-              rollNumber: String(rollIdx).padStart(2, '0'),
-              enrollmentDate: todayPK(),
-              status: 'active',
-              isCurrent: true,
-            })
-            .onConflictDoNothing();
-
-          await tx.insert(studentLifecycleEvents).values({
+        // The old enrolment keeps isCurrent, so the student stays on this year's registers until the new year is activated.
+        await tx.update(studentEnrollments).set({ status: 'promoted' }).where(inArray(studentEnrollments.id, chosen.map((c) => c.enrollmentId)));
+        let roll = Number(await nextRollNumber(tx, to.id, sec.id));
+        await tx.insert(studentEnrollments).values(
+          chosen.map((c) => ({
             organizationId: ctx.organizationId,
-            studentId: sid,
+            campusId: sec.campusId,
+            studentId: c.student.id,
+            academicYearId: to.id,
+            classId: sec.classId,
+            sectionId: sec.id,
+            rollNumber: String(roll++).padStart(2, '0'),
+            enrollmentDate: todayPK(),
+            status: 'active',
+            isCurrent: true,
+          })),
+        );
+        await tx.insert(studentLifecycleEvents).values(
+          chosen.map((c) => ({
+            organizationId: ctx.organizationId,
+            studentId: c.student.id,
             eventType: 'promoted',
             fromCampusId: sec.campusId,
             toCampusId: sec.campusId,
-            fromAcademicYearId: ctx.activeAcademicYearId,
-            toAcademicYearId: targetAcademicYearId,
+            fromAcademicYearId: from.id,
+            toAcademicYearId: to.id,
             approvedBy: ctx.profileId,
             eventDate: todayPK(),
             remarks: `Promoted to section ${sec.name}`,
-          });
-          count++;
-        }
-        return count;
+          })),
+        );
+        return chosen.length;
       });
 
+      await writeAuditLog({
+        organizationId: ctx.organizationId,
+        campusId: ctx.activeCampusId,
+        actorUserId: ctx.profileId,
+        actorName: ctx.fullName,
+        action: 'PROMOTE_STUDENTS',
+        module: 'students',
+        tableName: 'student_enrollments',
+        newValues: { promotedCount, targetSectionId, targetAcademicYearId },
+      });
       res.json({ ok: true, promotedCount });
     } catch (err) {
-      console.error('Promote students error:', err);
-      res.status(500).json({ error: 'Unable to promote selected students.' });
+      sendError(res, err, 'Promote students error', 'Unable to promote selected students.');
     }
   },
 );
@@ -994,89 +900,48 @@ admissionsStudentsRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const { rows, sectionId } = req.body;
-      if (!Array.isArray(rows) || rows.length === 0 || !sectionId) {
-        res.status(400).json({ error: 'CSV rows and target section are required.' });
-        return;
-      }
+      const rows: any[] = Array.isArray(req.body?.rows) ? req.body.rows : [];
+      if (!rows.length) throw new Refused(400, 'CSV rows and target section are required.');
+      if (rows.length > 500) throw new Refused(400, 'Import at most 500 students at a time.');
 
-      const imported = await db.transaction(async (tx) => {
-        const [sec] = await tx.select().from(sections).where(eq(sections.id, sectionId)).limit(1);
-        if (!sec) throw new Error('INVALID_SECTION');
-
-        const nextNumber = await numbering(tx, ctx.organizationId, 'admission');
-
-        const existingSecEnrs = await tx
-          .select({ id: studentEnrollments.id })
-          .from(studentEnrollments)
-          .where(
-            and(
-              eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
-              eq(studentEnrollments.sectionId, sec.id),
-            ),
-          );
-        let rollSeq = existingSecEnrs.length;
-
-        let inserted = 0;
-        for (const r of rows.slice(0, 100)) {
-          if (!r.firstName || !r.lastName) continue;
-          rollSeq += 1;
-          const admNo = nextNumber();
-          const [stu] = await tx
-            .insert(students)
-            .values({
-              organizationId: ctx.organizationId,
-              campusId: ctx.activeCampusId,
-              admissionNumber: admNo,
-              firstName: String(r.firstName).trim(),
-              lastName: String(r.lastName).trim(),
-              gender: String(r.gender || 'male').toLowerCase(),
-              dateOfBirth: String(r.dateOfBirth || '2014-01-01'),
-              bFormNumber: r.bFormNumber ? String(r.bFormNumber) : null,
-              admissionDate: todayPK(),
-              address: String(r.address || 'Lahore'),
-              city: String(r.city || 'Lahore'),
-              emergencyContact: String(r.guardianPhone || '0300-0000000'),
-            })
-            .returning();
-
-          const [g] = await tx
-            .insert(guardians)
-            .values({
-              organizationId: ctx.organizationId,
-              fullName: String(r.guardianName || `${r.firstName} Guardian`),
-              primaryPhone: String(r.guardianPhone || '0300-0000000'),
-            })
-            .returning();
-
-          await tx.insert(studentGuardians).values({
-            organizationId: ctx.organizationId,
-            studentId: stu.id,
-            guardianId: g.id,
-            relationship: 'father',
-            isPrimary: true,
-          });
-
-          await tx.insert(studentEnrollments).values({
-            organizationId: ctx.organizationId,
-            campusId: ctx.activeCampusId,
-            studentId: stu.id,
-            academicYearId: ctx.activeAcademicYearId,
-            classId: sec.classId,
-            sectionId: sec.id,
-            rollNumber: String(rollSeq).padStart(2, '0'),
-            enrollmentDate: todayPK(),
-            isCurrent: true,
-          });
-          inserted++;
-        }
-        return inserted;
+      // Everything is checked first: a wrong row stops the import instead of being skipped or filled with made-up data.
+      const people = rows.map((r, i) => {
+        const who = `Row ${i + 1}: `;
+        const field = (name: string, label: string) => {
+          const value = String(r?.[name] ?? '').trim();
+          if (!value) throw new Refused(400, `${who}${label} is missing.`);
+          return value;
+        };
+        const phone = field('guardianPhone', 'guardian phone');
+        return {
+          student: {
+            firstName: field('firstName', 'first name'),
+            lastName: field('lastName', 'last name'),
+            gender: genderOf(r.gender, who),
+            dateOfBirth: birthDate(r.dateOfBirth, who),
+            bFormNumber: r.bFormNumber ? String(r.bFormNumber) : null,
+            address: String(r.address || 'Lahore'),
+            city: String(r.city || 'Lahore'),
+            emergencyContact: phone,
+          },
+          guardian: { fullName: field('guardianName', 'guardian name'), primaryPhone: phone },
+        };
       });
+      await db.transaction(async (tx) => enrol(tx, ctx, await campusSection(tx, ctx.organizationId, ctx.activeCampusId, req.body?.sectionId), people));
 
-      res.status(201).json({ ok: true, imported });
+      await writeAuditLog({
+        organizationId: ctx.organizationId,
+        campusId: ctx.activeCampusId,
+        actorUserId: ctx.profileId,
+        actorName: ctx.fullName,
+        action: 'IMPORT_STUDENTS',
+        module: 'students',
+        tableName: 'students',
+        newValues: { count: people.length },
+      });
+      res.status(201).json({ ok: true, imported: people.length });
     } catch (err) {
-      console.error('Bulk import error:', err);
-      res.status(500).json({ error: 'Unable to import student records.' });
+      sendError(res, err, 'Bulk import error', 'Unable to import student records.');
     }
   },
 );

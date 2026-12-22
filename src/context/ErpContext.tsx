@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth, authFetch, isDemoGuest } from '../lib/firebase';
 
@@ -51,7 +51,11 @@ export interface BootstrapData {
   subjects: any[];
   roles: any[];
   notifications: any[];
+  unreadCount?: number;
 }
+
+const landingModule = (role: string): ModuleId =>
+  role === 'parent' || role === 'student' || role === 'teacher' ? `${role}_portal` : 'dashboard';
 
 interface ToastItem {
   id: string;
@@ -95,6 +99,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const loadedRole = useRef<string | null>(null);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -122,7 +127,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const data = await res.json();
           if (data?.error) msg = data.error;
         }
-        throw new Error(msg);
+        throw Object.assign(new Error(msg), { status: res.status });
       }
       if (contentType.includes('application/json')) {
         return res.json();
@@ -140,8 +145,16 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const headers = new Headers();
       if (activeCampusId) headers.set('x-campus-id', activeCampusId);
       if (activeAcademicYearId) headers.set('x-academic-year-id', activeAcademicYearId);
-      const res = await authFetch('/api/session/bootstrap', { headers });
+      let res = await authFetch('/api/session/bootstrap', { headers });
+      // The remembered campus may no longer be allowed: let the server pick one.
+      if (res.status === 403 && activeCampusId) res = await authFetch('/api/session/bootstrap');
+      if (!auth.currentUser && !isDemoGuest()) return; // signed out while loading
       if (!res.ok) {
+        if (res.status === 403) {
+          // Access was taken away: leave the workspace instead of keeping old data on screen.
+          setBootstrap(null);
+          loadedRole.current = null;
+        }
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || 'Failed to initialize school workspace.');
       }
@@ -154,21 +167,17 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prev && data.academicYears.some((y) => y.id === prev) ? prev : data.user.activeAcademicYearId,
       );
 
-      if (data.user.effectiveRole === 'parent') {
-        setActiveModule('parent_portal');
-      } else if (data.user.effectiveRole === 'student') {
-        setActiveModule('student_portal');
-      } else if (data.user.effectiveRole === 'teacher') {
-        setActiveModule('teacher_portal');
-      } else if (activeModule === 'parent_portal' || activeModule === 'student_portal' || activeModule === 'teacher_portal') {
-        setActiveModule('dashboard');
+      // A refresh must not move the user off the screen they are on.
+      if (loadedRole.current !== data.user.effectiveRole) {
+        loadedRole.current = data.user.effectiveRole;
+        setActiveModule(landingModule(data.user.effectiveRole));
       }
     } catch (err: any) {
       setError(err.message || 'Unable to connect to school workspace.');
     } finally {
       setLoading(false);
     }
-  }, [activeCampusId, activeAcademicYearId, activeModule]);
+  }, [activeCampusId, activeAcademicYearId]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -178,6 +187,9 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setBootstrap(null);
         setActiveCampusId('');
         setActiveAcademicYearId('');
+        setActiveModule('dashboard');
+        setSelectedStudentId(null);
+        loadedRole.current = null;
       }
     });
     return () => unsub();
@@ -188,6 +200,13 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       loadBootstrap();
     }
   }, [authReady, firebaseUser]);
+
+  // Pick up changes made by other users or in the mobile app when this tab is opened again.
+  useEffect(() => {
+    if (!bootstrap) return;
+    window.addEventListener('focus', loadBootstrap);
+    return () => window.removeEventListener('focus', loadBootstrap);
+  }, [bootstrap, loadBootstrap]);
 
   const switchCampus = useCallback(
     async (campusId: string) => {
@@ -226,10 +245,8 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const bootRes = await authFetch('/api/session/bootstrap', { headers });
         const data: BootstrapData = await bootRes.json();
         setBootstrap(data);
-        if (roleCode === 'parent') setActiveModule('parent_portal');
-        else if (roleCode === 'student') setActiveModule('student_portal');
-        else if (roleCode === 'teacher') setActiveModule('teacher_portal');
-        else setActiveModule('dashboard');
+        loadedRole.current = data.user.effectiveRole;
+        setActiveModule(landingModule(roleCode));
         notify(`Switched demo view to ${roleCode.replace('_', ' ')}`, 'info');
       } catch (err: any) {
         notify(err.message, 'error');

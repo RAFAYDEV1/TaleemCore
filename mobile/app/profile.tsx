@@ -2,13 +2,13 @@ import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { useState } from 'react';
-import { Alert, View } from 'react-native';
+import { View } from 'react-native';
 import { signOut } from '../src/client';
 import { auth } from '../src/firebase';
 import { formatDate } from '../src/format';
 import { ChildSwitcher, usePortal } from '../src/portal';
 import { useSession } from '../src/session';
-import { Avatar, Badge, Button, Card, colors, IconName, Notice, Page, styles, Text, useToast } from '../src/ui';
+import { Avatar, Badge, Button, Card, colors, confirm, IconName, Notice, Page, styles, Text, useToast } from '../src/ui';
 
 type Detail = [icon: IconName, label: string, value: unknown];
 
@@ -54,10 +54,7 @@ export default function Profile() {
   }
 
   const confirmSignOut = () =>
-    Alert.alert('Sign out?', 'Saved data on this phone will be cleared.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: () => void signOut() },
-    ]);
+    confirm('Sign out?', 'Saved data on this phone will be cleared.', 'Sign out', () => void signOut(), true);
 
   return (
     <Page>

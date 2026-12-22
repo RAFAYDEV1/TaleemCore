@@ -80,6 +80,11 @@ export const AuditApprovalModule: React.FC = () => {
       await Promise.all([loadApprovals(), loadAudit()]);
     } catch (err: any) {
       notify(err.message, 'error');
+      if (err.status === 409) {
+        // Someone else decided it first.
+        setDecisionTarget(null);
+        await loadApprovals();
+      }
     } finally {
       setSubmittingDecision(false);
     }

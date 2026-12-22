@@ -15,6 +15,21 @@ import { useFormState } from '../lib/useFormState';
 // PARENT PORTAL (STRICTLY SCOPED TO LINKED CHILDREN)
 // ============================================================================
 
+const amountDue = (inv: any) => (inv.status === 'void' ? 0 : Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount)));
+
+const HowToPay: React.FC<{ inv: any }> = ({ inv }) => {
+  if (!amountDue(inv)) return null;
+  if (inv.oneBillNumber) return <div className="font-mono text-[10px] text-indigo-800">1-Bill ID: {inv.oneBillNumber}</div>;
+  return <div className="text-[11px] text-slate-500">{inv.paymentInstructions || 'Pay by cash or bank at the campus office.'}</div>;
+};
+
+const HomeworkGrade: React.FC<{ hw: any; sub: any }> = ({ hw, sub }) => (
+  <>
+    {sub.marksAwarded != null && <div className="font-medium text-emerald-700">Marks: {sub.marksAwarded} / {hw.maxMarks}</div>}
+    {sub.teacherFeedback && <div className="text-slate-600">Teacher: {sub.teacherFeedback}</div>}
+  </>
+);
+
 export const ParentPortalModule: React.FC = () => {
   const { apiFetch, bootstrap, notify } = useErp();
   const [data, setData] = useState<any>(null);
@@ -40,10 +55,12 @@ export const ParentPortalModule: React.FC = () => {
     return <div className="bg-white border border-slate-200 rounded-lg p-8 text-sm text-slate-600">No children are linked to this parent account yet.</div>;
   }
 
+  // A real school has no live payment provider yet, so online payment is demo-only.
+  const online = Boolean(bootstrap?.organization?.isDemo);
   const active = data.children[childIdx] || data.children[0];
   const presentDays = active.attendance.filter((a: any) => a.status === 'present' || a.status === 'late').length;
-  const attRate = active.attendance.length ? Math.round((presentDays / active.attendance.length) * 100) : 100;
-  const unpaidBal = active.invoices.reduce((s: number, i: any) => s + Math.max(0, Number(i.totalAmount) - Number(i.paidAmount)), 0);
+  const attRate = active.attendance.length ? `${Math.round((presentDays / active.attendance.length) * 100)}%` : '—';
+  const unpaidBal = active.invoices.reduce((s: number, i: any) => s + amountDue(i), 0);
 
   return (
     <div className="space-y-6">
@@ -69,26 +86,24 @@ export const ParentPortalModule: React.FC = () => {
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <KpiCard label="Class & Roll #" value={`${classMap[active.enrollment?.classId] || '—'} · #${active.enrollment?.rollNumber || '—'}`} hint={sectionMap[active.enrollment?.sectionId]} />
-        <KpiCard label="Attendance Rate" value={`${attRate}%`} hint={`${presentDays} of ${active.attendance.length} days`} />
+        <KpiCard label="Attendance Rate" value={attRate} hint={`${presentDays} of ${active.attendance.length} days`} />
         <KpiCard label="Pending Fee Balance" value={formatPKR(unpaidBal)} hint={`${active.invoices.length} challans issued`} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-slate-900">Fee Challans &amp; Online Payment</h3>
-            <span className="font-mono text-[11px] text-slate-500">JazzCash · Easypaisa · 1-Bill</span>
+            <h3 className="text-sm font-semibold text-slate-900">Fee Challans{online && ' & Online Payment'}</h3>
+            {online && <span className="font-mono text-[11px] text-slate-500">JazzCash · Easypaisa · 1-Bill</span>}
           </div>
           {active.invoices.map((inv: any) => {
-            const bal = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
+            const bal = amountDue(inv);
             return (
               <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 border-b border-slate-100">
                 <div>
                   <div className="font-mono font-semibold text-slate-900">{inv.invoiceNumber}</div>
                   <div className="text-slate-500">Month {inv.billingMonth.slice(0, 7)} · Due {formatDateShort(inv.dueDate)}</div>
-                  {inv.oneBillNumber && (
-                    <div className="font-mono text-[10px] text-indigo-800">1-Bill ID: {inv.oneBillNumber}</div>
-                  )}
+                  <HowToPay inv={inv} />
                 </div>
                 <div className="flex items-center gap-2 whitespace-nowrap">
                   <div className="text-right">
@@ -98,7 +113,7 @@ export const ParentPortalModule: React.FC = () => {
                     )}
                   </div>
                   <StatusLabel status={inv.status} />
-                  {bal > 0 && (
+                  {online && bal > 0 && (
                     <button
                       type="button"
                       onClick={() =>
@@ -192,12 +207,18 @@ export const ParentPortalModule: React.FC = () => {
           )}
           <div className="pt-2 border-t border-slate-100">
             <div className="font-semibold text-slate-700 mb-1.5">Active Homework</div>
-            {active.assignments.map((hw: any) => (
-              <div key={hw.id} className="py-1.5 flex justify-between">
-                <span>{hw.title} ({subMap[hw.subjectId]})</span>
-                <span className="font-mono text-slate-500">Due {formatDateShort(hw.dueAt)}</span>
-              </div>
-            ))}
+            {active.assignments.map((hw: any) => {
+              const sub = active.submissions?.find((s: any) => s.assignmentId === hw.id);
+              return (
+                <div key={hw.id} className="py-1.5">
+                  <div className="flex justify-between">
+                    <span>{hw.title} ({subMap[hw.subjectId]})</span>
+                    <span className="font-mono text-slate-500">{sub ? 'Submitted' : `Due ${formatDateShort(hw.dueAt)}`}</span>
+                  </div>
+                  {sub && <HomeworkGrade hw={hw} sub={sub} />}
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -223,7 +244,7 @@ export const StudentPortalModule: React.FC = () => {
   const { apiFetch, bootstrap, notify } = useErp();
   const [data, setData] = useState<any>(null);
   const [mobileFeed, setMobileFeed] = useState<any>(null);
-  const [hwText, setHwText] = useState('');
+  const [hwText, setHwText] = useState<Record<string, string>>({});
   const [quizAnswers, setQuizAnswers, resetQuizAnswers] = useFormState<Record<string, number>>({});
   const [checkoutTarget, setCheckoutTarget] = useState<GatewayChallanTarget | null>(null);
 
@@ -245,14 +266,15 @@ export const StudentPortalModule: React.FC = () => {
   }, [load]);
 
   const handleHwSubmit = async (assignmentId: string) => {
-    if (!hwText.trim()) return;
+    const submissionText = hwText[assignmentId]?.trim();
+    if (!submissionText) return;
     try {
       await apiFetch(`/api/lms/assignments/${assignmentId}/submit`, {
         method: 'POST',
-        body: JSON.stringify({ submissionText: hwText }),
+        body: JSON.stringify({ submissionText }),
       });
       notify('Homework submitted!');
-      setHwText('');
+      setHwText((t) => ({ ...t, [assignmentId]: '' }));
       load();
     } catch (err: any) {
       notify(err.message, 'error');
@@ -278,6 +300,8 @@ export const StudentPortalModule: React.FC = () => {
     return <div className="bg-white border border-slate-200 rounded-lg p-8 text-sm text-slate-600">No student record is linked to this account.</div>;
   }
 
+  const online = Boolean(bootstrap?.organization?.isDemo);
+  const attendanceRate = mobileFeed?.attendanceSummary?.attendanceRate;
   const studentNotifications = mobileFeed?.notifications || [];
   const feeAlertsCount = studentNotifications.filter((n: any) => n.category === 'fee_alert').length;
 
@@ -323,7 +347,7 @@ export const StudentPortalModule: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
         <KpiCard
           label="Attendance Rate"
-          value={`${mobileFeed?.attendanceSummary?.attendanceRate ?? 100}%`}
+          value={attendanceRate == null ? '—' : `${attendanceRate}%`}
           hint={`${mobileFeed?.attendanceSummary?.presentDays ?? 0} of ${mobileFeed?.attendanceSummary?.totalDays ?? 0} days`}
         />
         <KpiCard
@@ -382,26 +406,24 @@ export const StudentPortalModule: React.FC = () => {
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-              <CreditCard className="w-4 h-4 text-emerald-700" /> My Fee Challans &amp; Online Payment
+              <CreditCard className="w-4 h-4 text-emerald-700" /> My Fee Challans{online && ' & Online Payment'}
             </h3>
-            <span className="font-mono text-[11px] text-slate-500">JazzCash · Easypaisa · 1-Bill / 1Link</span>
+            {online && <span className="font-mono text-[11px] text-slate-500">JazzCash · Easypaisa · 1-Bill / 1Link</span>}
           </div>
           <div className="divide-y divide-slate-100">
             {data.invoices.map((inv: any) => {
-              const bal = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
+              const bal = amountDue(inv);
               return (
                 <div key={inv.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="font-mono font-semibold text-slate-900">{inv.invoiceNumber}</div>
                     <div className="text-slate-500">Month {inv.billingMonth.slice(0, 7)} · Due {formatDateShort(inv.dueDate)}</div>
-                    {inv.oneBillNumber && (
-                      <div className="font-mono text-[10px] text-indigo-800">1-Bill ID: {inv.oneBillNumber}</div>
-                    )}
+                    <HowToPay inv={inv} />
                   </div>
                   <div className="flex items-center gap-2.5 whitespace-nowrap">
                     <span className="font-mono font-semibold">{formatPKR(bal > 0 ? bal : inv.totalAmount)}</span>
                     <StatusLabel status={inv.status} />
-                    {bal > 0 && (
+                    {online && bal > 0 && (
                       <button
                         type="button"
                         onClick={() =>
@@ -483,8 +505,7 @@ export const StudentPortalModule: React.FC = () => {
                           principalRemarks: rc.report.principalRemarks,
                           publishedAt: rc.report.publishedAt,
                           subjectBreakdown: rc.report.subjectBreakdown || [],
-                          attendanceSummary:
-                            mobileFeed?.attendanceSummary || computeAttendanceSummaryFromLogs(data.attendance || []),
+                          attendanceSummary: computeAttendanceSummaryFromLogs(data.attendance || []),
                           gradingScaleName: scale?.name,
                           gradingRules: scale?.rules,
                         })
@@ -575,10 +596,13 @@ export const StudentPortalModule: React.FC = () => {
                   <span className="font-mono text-slate-500">Due {formatDateShort(hw.dueAt)}</span>
                 </div>
                 {sub ? (
-                  <div className="text-emerald-700 font-medium">Submitted: {sub.submissionText} {sub.marksAwarded ? `· Marks: ${sub.marksAwarded}` : ''}</div>
+                  <>
+                    <div className="text-emerald-700 font-medium">Submitted: {sub.submissionText}</div>
+                    <HomeworkGrade hw={hw} sub={sub} />
+                  </>
                 ) : (
                   <div className="flex gap-2">
-                    <input value={hwText} onChange={(e) => setHwText(e.target.value)} placeholder="Type answer or link..." className="flex-1 border border-slate-200 rounded px-2 py-1" />
+                    <input value={hwText[hw.id] || ''} onChange={(e) => setHwText({ ...hwText, [hw.id]: e.target.value })} placeholder="Type answer or link..." className="flex-1 border border-slate-200 rounded px-2 py-1" />
                     <button onClick={() => handleHwSubmit(hw.id)} className="px-3 py-1 bg-indigo-800 text-white rounded font-semibold cursor-pointer">Submit</button>
                   </div>
                 )}
@@ -592,7 +616,7 @@ export const StudentPortalModule: React.FC = () => {
               <div key={q.id} className="border border-indigo-200 bg-indigo-50/40 rounded p-3 space-y-2">
                 <div className="flex justify-between font-semibold">
                   <span>Quiz: {q.title}</span>
-                  {att && <span className="font-mono text-emerald-700">Score: {att.score}</span>}
+                  {att && <span className="font-mono text-emerald-700">Score: {att.score} / {q.questions.reduce((n: number, qu: any) => n + Number(qu.marks || 0), 0)}</span>}
                 </div>
                 {!att && q.questions.map((qu: any) => (
                   <div key={qu.id} className="space-y-1">
@@ -616,8 +640,8 @@ export const StudentPortalModule: React.FC = () => {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-slate-900">Weekly Class Timetable (Mon–Fri)</h3>
-          {[1, 2, 3, 4, 5].map((day) => {
+          <h3 className="text-sm font-semibold text-slate-900">Weekly Class Timetable (Mon–Sat)</h3>
+          {[1, 2, 3, 4, 5, 6].map((day) => {
             const slots = data.timetable.filter((t: any) => t.dayOfWeek === day);
             return (
               <div key={day} className="border-b border-slate-100 pb-2">
@@ -634,6 +658,26 @@ export const StudentPortalModule: React.FC = () => {
           })}
         </div>
       </div>
+
+      {data.libraryIssues?.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-lg p-5 text-xs">
+          <h3 className="text-sm font-semibold text-slate-900 mb-2">My Library Books</h3>
+          <div className="divide-y divide-slate-100">
+            {data.libraryIssues.map(({ issue, book }: any) => (
+              <div key={issue.id} className="py-2 flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold text-slate-900">{book.title}</div>
+                  <div className="text-slate-500">
+                    Due {formatDateShort(issue.dueDate)}
+                    {Number(issue.fineAmount) > 0 && ` · Fine ${formatPKR(issue.fineAmount)}`}
+                  </div>
+                </div>
+                <StatusLabel status={issue.status} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <GatewayCheckoutModal
         open={!!checkoutTarget}
@@ -738,7 +782,7 @@ export const TeacherPortalModule: React.FC = () => {
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
             <h3 className="text-sm font-semibold text-slate-900">Weekly Teaching Schedule</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {[1, 2, 3, 4, 5].map((day) => {
+              {[1, 2, 3, 4, 5, 6].map((day) => {
                 const slots = (data.timetable || []).filter((t: any) => t.dayOfWeek === day);
                 return (
                   <div key={day} className="p-2.5 border border-slate-200 rounded bg-slate-50/50">
@@ -785,8 +829,9 @@ export const TeacherPortalModule: React.FC = () => {
 // ============================================================================
 
 export const CommunicationsModule: React.FC = () => {
-  const { apiFetch, activeCampusId, bootstrap, can, notify } = useErp();
-  const [sectionTab, setSectionTab] = useState<'sms' | 'alerts' | 'mobile_api'>('sms');
+  const { apiFetch, activeCampusId, bootstrap, can, notify, refreshBootstrap } = useErp();
+  const canManage = can('communications.manage');
+  const [sectionTab, setSectionTab] = useState<'sms' | 'alerts' | 'mobile_api'>(canManage ? 'sms' : 'alerts');
   const [data, setData] = useState<any>({ announcements: [], notifications: [] });
   const [notifCategory, setNotifCategory] = useState<'all' | 'fee_alert' | 'attendance_alert' | 'approval_alert' | 'exam_alert' | 'announcement'>('all');
   const [mobileNotifs, setMobileNotifs] = useState<any[]>([]);
@@ -805,7 +850,7 @@ export const CommunicationsModule: React.FC = () => {
   const [previewPayload, setPreviewPayload] = useState<any>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ title: '', body: '', channel: 'in_app', allCampuses: true });
+  const [form, setForm, resetForm] = useFormState({ title: '', body: '', audience: 'all', allCampuses: true });
 
   const campusClasses = (bootstrap?.classes || []).filter((c) => c.campusId === activeCampusId);
 
@@ -814,7 +859,7 @@ export const CommunicationsModule: React.FC = () => {
       const [commRes, mobRes, smsRes] = await Promise.all([
         apiFetch('/api/communications'),
         apiFetch(`/api/mobile/notifications?category=${notifCategory}`),
-        apiFetch('/api/communications/sms/overview'),
+        canManage ? apiFetch('/api/communications/sms/overview') : null,
       ]);
       setData(commRes);
       setMobileNotifs(mobRes.notifications || []);
@@ -822,7 +867,7 @@ export const CommunicationsModule: React.FC = () => {
     } catch (err: any) {
       notify(err.message, 'error');
     }
-  }, [apiFetch, notifCategory, notify]);
+  }, [apiFetch, canManage, notifCategory, notify]);
 
   useEffect(() => {
     load();
@@ -883,7 +928,7 @@ export const CommunicationsModule: React.FC = () => {
     try {
       await apiFetch('/api/mobile/notifications/mark-all-read', { method: 'POST' });
       notify('All notifications marked as read.');
-      await load();
+      await Promise.all([load(), refreshBootstrap()]);
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -892,11 +937,19 @@ export const CommunicationsModule: React.FC = () => {
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/api/communications/announcements', { method: 'POST', body: JSON.stringify(form) });
+      await apiFetch('/api/communications/announcements', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: form.title,
+          body: form.body,
+          targetRoles: [form.audience],
+          campusId: form.allCampuses ? null : activeCampusId,
+        }),
+      });
       notify('Announcement published.');
       setOpen(false);
-      setForm({ title: '', body: '', channel: 'in_app', allCampuses: true });
-      await load();
+      resetForm();
+      await Promise.all([load(), refreshBootstrap()]);
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -917,7 +970,7 @@ export const CommunicationsModule: React.FC = () => {
             >
               <CheckCheck className="w-4 h-4" /> Mark All Read
             </button>
-            {can('communications.manage') && (
+            {canManage && (
               <button onClick={() => setOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-800 text-white text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap">
                 <Megaphone className="w-4 h-4" /> New Announcement
               </button>
@@ -928,9 +981,9 @@ export const CommunicationsModule: React.FC = () => {
 
       <div className="flex flex-wrap gap-1 border-b border-slate-200">
         {[
-          { id: 'sms', label: `SMS Notifications (${smsOverview?.smsLogs?.length ?? 0})` },
+          ...(canManage ? [{ id: 'sms', label: `SMS Notifications (${smsOverview?.smsLogs?.length ?? 0})` }] : []),
           { id: 'alerts', label: `Alerts & Announcements (${mobileNotifs.length})` },
-          { id: 'mobile_api', label: 'Mobile App Portals API' },
+          ...(canManage ? [{ id: 'mobile_api', label: 'Mobile App Portals API' }] : []),
         ].map((t) => (
           <button
             key={t.id}
@@ -1343,10 +1396,16 @@ export const CommunicationsModule: React.FC = () => {
         <form onSubmit={handlePublish} className="space-y-3 text-xs">
           <input required placeholder="Announcement Title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
           <textarea required placeholder="Message body..." value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" rows={4} />
-          <select value={form.channel} onChange={(e) => setForm({ ...form, channel: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
-            <option value="in_app">In-App Portal Alert</option>
-            <option value="sms">SMS Gateway (Pakistan)</option>
-            <option value="whatsapp">WhatsApp Business Adapter</option>
+          <select aria-label="Audience" value={form.audience} onChange={(e) => setForm({ ...form, audience: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            <option value="all">Everyone</option>
+            <option value="parent">Parents</option>
+            <option value="student">Students</option>
+            <option value="teacher">Teachers</option>
+            <option value="staff">Staff</option>
+          </select>
+          <select aria-label="Campus" value={form.allCampuses ? 'all' : 'active'} onChange={(e) => setForm({ ...form, allCampuses: e.target.value === 'all' })} className="w-full border border-slate-200 rounded px-3 py-2">
+            <option value="all">All campuses</option>
+            <option value="active">{bootstrap?.campuses.find((c) => c.id === activeCampusId)?.name || 'This campus'} only</option>
           </select>
           <div className="flex justify-end"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Broadcast</button></div>
         </form>
@@ -1437,7 +1496,7 @@ export const ReportsModule: React.FC = () => {
 // ============================================================================
 
 export const SettingsModule: React.FC = () => {
-  const { apiFetch, can, notify } = useErp();
+  const { apiFetch, can, notify, refreshBootstrap } = useErp();
   const [data, setData] = useState<any>(null);
   const [tab, setTab] = useState<'org' | 'users' | 'rbac' | 'audit'>('org');
   const [orgName, setOrgName] = useState('');
@@ -1466,7 +1525,7 @@ export const SettingsModule: React.FC = () => {
         body: JSON.stringify({ name: orgName, phone: orgPhone }),
       });
       notify('Organization profile updated.');
-      await load();
+      await Promise.all([load(), refreshBootstrap()]);
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -1495,7 +1554,7 @@ export const SettingsModule: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
           <form onSubmit={handleSaveOrg} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
             <h3 className="text-sm font-semibold text-slate-900">Organization Profile</h3>
-            <div><label className="block font-medium mb-1">School Name</label><input value={orgName} onChange={(e) => setOrgName(e.target.value)} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+            <div><label className="block font-medium mb-1">School Name</label><input required value={orgName} onChange={(e) => setOrgName(e.target.value)} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
             <div><label className="block font-medium mb-1">Phone</label><input value={orgPhone} onChange={(e) => setOrgPhone(e.target.value)} className="w-full border border-slate-200 rounded px-3 py-2 font-mono" /></div>
             {can('settings.manage') && (
               <button type="submit" className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer">

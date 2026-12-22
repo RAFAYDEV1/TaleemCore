@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { View } from 'react-native';
 import { api, outbox } from '../../src/client';
 import { formatDate, toIsoDate } from '../../src/format';
 import { mergeRegister } from '../../src/outbox';
@@ -8,7 +8,7 @@ import { useHeader, usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
 import { useSubmit } from '../../src/submit';
-import { Avatar, Badge, Button, Card, DateField, Empty, Field, InputRef, Loading, Notice, Screen, styles, Text, useToast } from '../../src/ui';
+import { Avatar, Badge, Button, Card, confirm, DateField, Empty, Field, InputRef, Loading, Notice, Screen, styles, Text, useToast } from '../../src/ui';
 
 const STATUSES = ['present', 'absent', 'late', 'leave'];
 const today = () => toIsoDate(new Date());
@@ -88,14 +88,15 @@ function Register({ sectionId, date }: { sectionId: string; date: string }) {
       .filter(([, n]) => n)
       .map(([status, n]) => `${n} ${status}`)
       .join(', ');
-    Alert.alert('Save attendance?', summary, [{ text: 'Cancel', style: 'cancel' }, { text: 'Save', onPress: () => void save() }]);
+    confirm('Save attendance?', summary, 'Save', () => void save());
   };
 
   if (roster.isLoading) return <Loading />;
   if (!roster.data) return <Empty icon="cloud-offline-outline" text={roster.error?.message ?? 'Connect to the internet to load this class.'} action={{ title: 'Try again', onPress: () => void roster.refetch() }} />;
   return (
     <Card title={formatDate(date)}>
-      <Button title="Mark all present" kind="soft" icon="checkmark-done-outline" onPress={() => setMarks(Object.fromEntries(students.map((s) => [s.studentId, 'present'])))} />
+      {/* Approved leave stays: the office already decided it. */}
+      <Button title="Mark all present" kind="soft" icon="checkmark-done-outline" onPress={() => setMarks(Object.fromEntries(students.filter((s) => s.status !== 'leave').map((s) => [s.studentId, 'present'])))} />
       {students.map((s) => (
         <View key={s.studentId} style={{ gap: 8 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>

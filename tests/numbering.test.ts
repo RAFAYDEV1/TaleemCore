@@ -36,7 +36,7 @@ test('two enrolments at once get different numbers with the school prefix', { sk
     const res = await fetch(`http://127.0.0.1:${(server.address() as any).port}/students`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ firstName, lastName: 'Numbering', sectionId: section.id, guardianName: 'G', guardianPhone: '0300' }),
+      body: JSON.stringify({ firstName, lastName: 'Numbering', dateOfBirth: '2015-05-01', sectionId: section.id, guardianName: 'G', guardianPhone: '0300' }),
     });
     assert.equal(res.status, 201);
     made.push(((await res.json()) as any).student);

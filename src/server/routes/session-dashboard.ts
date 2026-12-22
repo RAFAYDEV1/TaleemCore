@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { eq, and, desc, asc, sql } from 'drizzle-orm';
+import { eq, and, desc, asc, lte, notInArray, sql } from 'drizzle-orm';
+import { todayPK } from '../../lib/today.ts';
 import { db } from '../../db/index.ts';
 import {
   organizations,
@@ -21,12 +22,11 @@ import {
   admissionApplications,
   leaveApplications,
   correctionRequests,
-  announcements,
-  notifications,
   studentEnrollments,
 } from '../../db/schema.ts';
-import { loadNotifications } from '../notifications.ts';
-import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
+import { canDecide } from '../approvals.ts';
+import { announcementsFor, notificationFeed } from '../notifications.ts';
+import { type ErpRequest, SYSTEM_ROLES, clearContextCache, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { passwordStillTemporary } from '../tempPassword.ts';
 
@@ -36,7 +36,7 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
   try {
     const ctx = req.ctx!;
     const oid = ctx.organizationId;
-    const [[org], orgCampuses, years, orgClasses, orgSections, orgSubjects, orgRoles, recentNotifs] = await Promise.all([
+    const [[org], orgCampuses, years, orgClasses, orgSections, orgSubjects, orgRoles, feed] = await Promise.all([
       db.select().from(organizations).where(eq(organizations.id, oid)).limit(1),
       db.select().from(campuses).where(eq(campuses.organizationId, oid)).orderBy(asc(campuses.createdAt)),
       db.select().from(academicYears).where(eq(academicYears.organizationId, oid)).orderBy(desc(academicYears.startDate)),
@@ -44,7 +44,7 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       db.select().from(sections).where(eq(sections.organizationId, oid)).orderBy(asc(sections.name)),
       db.select().from(subjects).where(eq(subjects.organizationId, oid)).orderBy(asc(subjects.name)),
       db.select().from(roles).where(eq(roles.organizationId, oid)),
-      loadNotifications(ctx, 12),
+      notificationFeed(ctx),
     ]);
 
     const visibleCampuses = ctx.orgWideAccess
@@ -56,7 +56,10 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
     if (mustChangePassword) {
       // If Firebase cannot be asked, keep prompting rather than skip.
       mustChangePassword = await passwordStillTemporary(String(req.headers.authorization).slice('Bearer '.length)).catch(() => true);
-      if (!mustChangePassword) await db.update(profiles).set({ mustChangePassword: false }).where(eq(profiles.id, ctx.profileId));
+      if (!mustChangePassword) {
+        await db.update(profiles).set({ mustChangePassword: false }).where(eq(profiles.id, ctx.profileId));
+        clearContextCache();
+      }
     }
 
     res.json({
@@ -84,7 +87,8 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       sections: orgSections,
       subjects: orgSubjects,
       roles: orgRoles,
-      notifications: recentNotifs,
+      notifications: feed.items.slice(0, 12),
+      unreadCount: feed.unreadCount,
     });
   } catch (err) {
     console.error('Bootstrap error:', err);
@@ -133,7 +137,10 @@ sessionDashboardRouter.post('/session/switch-campus', async (req: ErpRequest, re
   try {
     const ctx = req.ctx!;
     const campusId = String(req.body?.campusId || '');
-    if (!ctx.campusAccessIds.includes(campusId) && !ctx.orgWideAccess) {
+    const [campus] = ctx.orgWideAccess
+      ? await db.select({ id: campuses.id }).from(campuses).where(and(eq(campuses.id, campusId), eq(campuses.organizationId, ctx.organizationId)))
+      : ctx.campusAccessIds.filter((id) => id === campusId);
+    if (!campus) {
       res.status(403).json({ error: 'You do not have access to this campus.' });
       return;
     }
@@ -239,9 +246,11 @@ sessionDashboardRouter.get(
         })
         .from(studentAttendance)
         .where(
-          campusFilter
-            ? and(eq(studentAttendance.organizationId, ctx.organizationId), eq(studentAttendance.campusId, campusFilter))
-            : eq(studentAttendance.organizationId, ctx.organizationId),
+          and(
+            eq(studentAttendance.organizationId, ctx.organizationId),
+            campusFilter ? eq(studentAttendance.campusId, campusFilter) : undefined,
+            lte(studentAttendance.attendanceDate, todayPK()), // approved leave is recorded ahead of time
+          ),
         )
         .groupBy(studentAttendance.attendanceDate);
 
@@ -252,9 +261,11 @@ sessionDashboardRouter.get(
         })
         .from(staffAttendance)
         .where(
-          campusFilter
-            ? and(eq(staffAttendance.organizationId, ctx.organizationId), eq(staffAttendance.campusId, campusFilter))
-            : eq(staffAttendance.organizationId, ctx.organizationId),
+          and(
+            eq(staffAttendance.organizationId, ctx.organizationId),
+            campusFilter ? eq(staffAttendance.campusId, campusFilter) : undefined,
+            lte(staffAttendance.attendanceDate, todayPK()),
+          ),
         );
 
       const q_admissions = db
@@ -275,6 +286,7 @@ sessionDashboardRouter.get(
         .where(
           and(
             eq(leaveApplications.organizationId, ctx.organizationId),
+            campusFilter ? eq(leaveApplications.campusId, campusFilter) : undefined,
             eq(leaveApplications.status, 'pending'),
           ),
         );
@@ -285,19 +297,26 @@ sessionDashboardRouter.get(
         .where(
           and(
             eq(correctionRequests.organizationId, ctx.organizationId),
+            campusFilter ? eq(correctionRequests.campusId, campusFilter) : undefined,
             eq(correctionRequests.status, 'pending'),
           ),
         );
 
-      const q_recentAnnouncements = db
-        .select()
-        .from(announcements)
-        .where(eq(announcements.organizationId, ctx.organizationId))
-        .orderBy(desc(announcements.publishedAt))
-        .limit(5);
+      const q_recentAnnouncements = announcementsFor(ctx, 5, hasPermission(ctx.permissions, 'communications.manage'));
 
       const [allStudents, allEmployees, allClasses, allEnrollments, allInvoices, allPayments, allExpenses, stuAtt, staffAtt, admissions, pendingLeaves, pendingCorrections, recentAnnouncements] = await Promise.all([q_allStudents, q_allEmployees, q_allClasses, q_allEnrollments, q_allInvoices, q_allPayments, q_allExpenses, q_stuAtt, q_staffAtt, q_admissions, q_pendingLeaves, q_pendingCorrections, q_recentAnnouncements]);
       const activeStudents = allStudents.filter((s) => s.status === 'active');
+      // A figure the viewer has no permission for is sent as null, and the page leaves it out.
+      const seesFees = hasPermission(ctx.permissions, 'fees.view');
+      const seesAccounts = hasPermission(ctx.permissions, 'accounting.view');
+      const openAdmissions = admissions.filter((a) => ['new', 'under_review', 'documents_required'].includes(a.status));
+      const queues = [
+        ...(canDecide(ctx, 'leave') ? pendingLeaves : []),
+        ...(canDecide(ctx, 'correction') ? pendingCorrections : []),
+        ...(canDecide(ctx, 'expense') ? allExpenses.filter((e) => e.status === 'pending') : []),
+        ...(canDecide(ctx, 'admission') ? openAdmissions : []),
+      ];
+      const decidesAny = (['leave', 'correction', 'expense', 'admission'] as const).some((q) => canDecide(ctx, q));
 
       const totalBilled = allInvoices.reduce((s, inv) => s + Number(inv.totalAmount), 0);
       const totalCollected = allInvoices.reduce((s, inv) => s + Number(inv.paidAmount), 0);
@@ -309,10 +328,10 @@ sessionDashboardRouter.get(
       // Attendance rate
       const stuTotal = stuAtt.reduce((n, d) => n + d.total, 0);
       const presentStu = stuAtt.reduce((n, d) => n + d.present, 0);
-      const studentAttendanceRate = stuTotal > 0 ? Number(((presentStu / stuTotal) * 100).toFixed(1)) : 94.2;
+      const studentAttendanceRate = stuTotal > 0 ? Number(((presentStu / stuTotal) * 100).toFixed(1)) : null;
 
       const staffTotal = staffAtt[0]?.total ?? 0;
-      const staffAttendanceRate = staffTotal > 0 ? Number((((staffAtt[0]?.present ?? 0) / staffTotal) * 100).toFixed(1)) : 97.5;
+      const staffAttendanceRate = staffTotal > 0 ? Number((((staffAtt[0]?.present ?? 0) / staffTotal) * 100).toFixed(1)) : null;
 
       // Charts
       const enrollmentByClass = allClasses.map((cls) => ({
@@ -347,7 +366,7 @@ sessionDashboardRouter.get(
       });
 
       const methodTotals: Record<string, number> = {};
-      allPayments.forEach((p) => {
+      allPayments.filter((p) => p.status === 'verified').forEach((p) => {
         methodTotals[p.paymentMethod] = (methodTotals[p.paymentMethod] || 0) + Number(p.amount);
       });
       const paymentByMethod = Object.entries(methodTotals).map(([method, amount]) => ({
@@ -356,7 +375,7 @@ sessionDashboardRouter.get(
       }));
 
       const expTotals: Record<string, number> = {};
-      allExpenses.forEach((e) => {
+      allExpenses.filter((e) => e.status === 'paid').forEach((e) => {
         expTotals[e.category] = (expTotals[e.category] || 0) + Number(e.amount);
       });
       const expensesByCategory = Object.entries(expTotals).map(([category, amount]) => ({
@@ -371,24 +390,29 @@ sessionDashboardRouter.get(
           totalStaff: allEmployees.filter((e) => e.employmentStatus === 'active').length,
           studentAttendanceRate,
           staffAttendanceRate,
-          totalCollected,
-          pendingFees,
-          totalExpensePaid,
-          pendingAdmissions: admissions.filter((a) => a.status !== 'enrolled' && a.status !== 'rejected').length,
-          pendingApprovals: pendingLeaves.length + pendingCorrections.length,
+          totalCollected: seesFees ? totalCollected : null,
+          pendingFees: seesFees ? pendingFees : null,
+          totalExpensePaid: seesAccounts ? totalExpensePaid : null,
+          pendingAdmissions: hasPermission(ctx.permissions, 'admissions.view') ? admissions.filter((a) => a.status !== 'enrolled' && a.status !== 'rejected').length : null,
+          pendingApprovals: decidesAny ? queues.length : null,
         },
         charts: {
           enrollmentByClass,
           genderBreakdown,
           attendanceTrend,
-          monthlyFeeChart,
-          paymentByMethod,
-          expensesByCategory,
+          monthlyFeeChart: seesFees ? monthlyFeeChart : null,
+          paymentByMethod: seesFees ? paymentByMethod : null,
+          expensesByCategory: seesAccounts ? expensesByCategory : null,
         },
         recentAnnouncements,
         pendingApprovals: {
-          leaves: pendingLeaves.slice(0, 5),
-          corrections: pendingCorrections.slice(0, 5),
+          leaves: canDecide(ctx, 'leave')
+            ? pendingLeaves.slice(0, 5).map((l) => {
+                const who = allStudents.find((s) => s.id === l.studentId) ?? allEmployees.find((e) => e.id === l.employeeId);
+                return { ...l, applicantName: who ? `${who.firstName} ${who.lastName}` : null };
+              })
+            : null,
+          corrections: canDecide(ctx, 'correction') ? pendingCorrections.slice(0, 5) : null,
         },
       });
     } catch (err) {

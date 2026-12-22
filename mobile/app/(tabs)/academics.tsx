@@ -54,7 +54,7 @@ export default function Academics() {
             {a.quizAttempts.length === 0 ? <Text style={styles.muted}>No quiz marks yet.</Text> : null}
             {a.quizAttempts.map((t: any) => {
               const quiz = a.quizzes.find((q: any) => q.id === t.quizId);
-              const total = quiz?.questions?.length;
+              const total = quiz?.questions?.reduce((n: number, q: any) => n + Number(q.marks || 0), 0);
               return <Line key={t.quizId} left={quiz ? `${quiz.title} · ${quiz.subjectName}` : 'Quiz'} right={total ? `${t.score ?? '—'} / ${total}` : String(t.score ?? '—')} />;
             })}
           </Card>

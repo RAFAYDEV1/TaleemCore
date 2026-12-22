@@ -2,6 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import type { NextFunction, Response } from 'express';
 import { db } from '../db/index.ts';
 import * as s from '../db/schema.ts';
+import { UUID } from './guard.ts';
 import type { ErpRequest } from './rbac.ts';
 
 // Body fields that point at another row. Add new ones here so they are checked too.
@@ -23,16 +24,25 @@ const TABLES: Record<string, any> = {
   enrollmentId: s.studentEnrollments,
   examinationSubjectId: s.examinationSubjects,
 };
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Rejects a write whose body names a row of another school, or of a campus the user can't access. */
 export async function requireOwnIds(req: ErpRequest, res: Response, next: NextFunction) {
-  if (req.method === 'GET' || !req.body || typeof req.body !== 'object') return next();
+  if (req.method === 'GET') {
+    const bad = Object.entries(req.query).some(([key, v]) => Object.hasOwn(TABLES, key) && v && v !== 'all' && !UUID.test(String(v)));
+    if (bad) res.status(400).json({ error: 'A selected record does not exist.' });
+    else next();
+    return;
+  }
+  if (!req.body || typeof req.body !== 'object') return next();
   const wanted = new Map<any, Map<string, boolean>>(); // table -> id -> campus must be accessible
+  let malformed = false;
   const want = (table: any, value: unknown, sameCampus: boolean) => {
     for (const v of Array.isArray(value) ? value : [value]) {
-      // Anything that is not a UUID cannot point at a row.
-      if (typeof v !== 'string' || !UUID.test(v)) continue;
+      // Anything that is not a UUID cannot point at a row, and would only make the query fail.
+      if (typeof v !== 'string' || !UUID.test(v)) {
+        if (v && v !== 'all' && v !== 'external_cash_deposit') malformed = true;
+        continue;
+      }
       const ids = wanted.get(table) ?? wanted.set(table, new Map()).get(table)!;
       ids.set(v.toLowerCase(), sameCampus || ids.get(v.toLowerCase()) === true);
     }
@@ -48,6 +58,11 @@ export async function requireOwnIds(req: ErpRequest, res: Response, next: NextFu
   walk(req.body);
   if (typeof req.body.targetId === 'string') {
     want(req.body.correctionType === 'student_marks' ? s.studentMarks : s.studentAttendance, req.body.targetId, true);
+  }
+
+  if (malformed) {
+    res.status(400).json({ error: 'A selected record does not exist.' });
+    return;
   }
 
   try {

@@ -1,16 +1,16 @@
 import { useState } from 'react';
-import { Alert, View } from 'react-native';
+import { View } from 'react-native';
 import { formatDate } from '../../src/format';
 import { api } from '../../src/client';
 import { useHeader, usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
-import { Button, Card, Empty, IconBubble, Loading, Notice, pkr, Screen, styles, Text, useToast } from '../../src/ui';
+import { Button, Card, confirm, Empty, IconBubble, Loading, Notice, pkr, Screen, styles, Text, useToast } from '../../src/ui';
 
 const QUEUES = [
-  { key: 'leaves', icon: 'calendar-outline' as const, type: 'leave', permission: 'attendance.approve', title: (x: any) => `${x.applicantType} leave`, detail: (x: any) => `${formatDate(x.startDate)} to ${formatDate(x.endDate)} · ${x.reason}` },
-  { key: 'corrections', icon: 'create-outline' as const, type: 'correction', permission: 'attendance.approve', title: (x: any) => `Correction: ${x.targetLabel}`, detail: (x: any) => x.reason },
-  { key: 'expenses', icon: 'cash-outline' as const, type: 'expense', permission: 'accounting.manage', title: (x: any) => x.title, detail: (x: any) => `${pkr(x.amount)} · ${x.description ?? ''}` },
+  { key: 'leaves', icon: 'calendar-outline' as const, type: 'leave', permission: 'attendance.approve', title: (x: any) => `${x.applicantName ?? 'Unknown'} · ${x.applicantType === 'student' ? 'student' : 'staff'} leave`, detail: (x: any) => `${formatDate(x.startDate)} to ${formatDate(x.endDate)} · ${x.reason}` },
+  { key: 'corrections', icon: 'create-outline' as const, type: 'correction', permission: 'attendance.approve', title: (x: any) => `Correction: ${x.targetLabel}`, detail: (x: any) => `${x.previousValue} → ${x.requestedValue} · ${x.reason}` },
+  { key: 'expenses', icon: 'cash-outline' as const, type: 'expense', permission: 'accounting.manage', title: (x: any) => x.title, detail: (x: any) => [pkr(x.amount), x.description].filter(Boolean).join(' · ') },
   { key: 'admissions', icon: 'person-add-outline' as const, type: 'admission', permission: 'admissions.manage', title: (x: any) => `${x.firstName} ${x.lastName}`, detail: (x: any) => `${x.applicationNo} · ${x.stage}` },
 ];
 
@@ -23,10 +23,8 @@ export default function Approvals() {
   const [error, setError] = useState('');
 
   function ask(queueType: string, id: string, decision: 'approved' | 'rejected', label: string) {
-    Alert.alert(decision === 'approved' ? 'Approve?' : 'Reject?', label, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: decision === 'approved' ? 'Approve' : 'Reject', style: decision === 'approved' ? 'default' : 'destructive', onPress: () => send(queueType, id, decision) },
-    ]);
+    const verb = decision === 'approved' ? 'Approve' : 'Reject';
+    confirm(`${verb}?`, label, verb, () => void send(queueType, id, decision), decision === 'rejected');
   }
 
   // Hide the row at once; put it back if the server says no.
@@ -38,8 +36,9 @@ export default function Approvals() {
       toast(decision === 'approved' ? 'Approved' : 'Rejected');
       await queryClient.invalidateQueries();
     } catch (err: any) {
-      setDecided((d) => d.filter((x) => x !== id));
       setError(err.message);
+      if (err.status === 409) void queryClient.invalidateQueries(); // decided by someone else: keep it hidden and reload
+      else setDecided((d) => d.filter((x) => x !== id));
     }
   }
 

@@ -24,7 +24,9 @@ test('every text colour is readable on its background (WCAG AA)', () => {
 
 test('dates read naturally and survive a round trip in local time', () => {
   assert.equal(formatDate('2027-01-05'), '5 Jan 2027');
-  assert.equal(formatDate('2027-01-05T23:30:00.000Z'), '5 Jan 2027');
+  // Timestamps are UTC and shown on the Pakistan calendar: midnight there is 19:00 UTC the day before.
+  assert.equal(formatDate('2027-01-05T18:59:59.000Z'), '5 Jan 2027');
+  assert.equal(formatDate('2027-01-05T19:00:00.000Z'), '6 Jan 2027');
   assert.equal(formatDate(null), '—');
   assert.equal(formatDate('soon'), 'soon');
   assert.equal(toIsoDate(fromIsoDate('2027-03-09')), '2027-03-09');
