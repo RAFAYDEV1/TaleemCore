@@ -3,6 +3,8 @@ import { Save, CheckCircle, XCircle, QrCode, Sliders, AlertTriangle, Clock, Scan
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal } from '../components/UiPrimitives';
 import { formatDateShort } from '../lib/formatters';
+import { useFormState } from '../lib/useFormState';
+import { todayPK, timePK } from '../lib/today';
 
 const WEEKDAYS = [
   { id: 1, label: 'Mon' },
@@ -17,7 +19,7 @@ const WEEKDAYS = [
 export const AttendanceModule: React.FC = () => {
   const { apiFetch, activeCampusId, bootstrap, can, notify, refreshBootstrap } = useErp();
   const [tab, setTab] = useState<'students' | 'staff' | 'kiosk' | 'config' | 'leaves' | 'corrections'>('students');
-  const [dateStr, setDateStr] = useState('2026-11-13');
+  const [dateStr, setDateStr] = useState(() => todayPK());
   const campusSections = (bootstrap?.sections || []).filter((s) => s.campusId === activeCampusId);
   const classMap = Object.fromEntries((bootstrap?.classes || []).map((c) => [c.id, c.name]));
   const sectionMap = Object.fromEntries((bootstrap?.sections || []).map((s) => [s.id, s.name]));
@@ -49,16 +51,16 @@ export const AttendanceModule: React.FC = () => {
 
   // Kiosk Check-In State
   const [kioskCode, setKioskCode] = useState('');
-  const [kioskTime, setKioskTime] = useState('07:50');
+  const [kioskTime, setKioskTime] = useState('') // empty = the time of the scan;
   const [kioskCheckingIn, setKioskCheckingIn] = useState(false);
   const [kioskLogs, setKioskLogs] = useState<any[]>([]);
 
   const [leaveOpen, setLeaveOpen] = useState(false);
-  const [leaveForm, setLeaveForm] = useState({
+  const [leaveForm, setLeaveForm, resetLeaveForm] = useFormState({
     applicantType: 'student',
     leaveType: 'medical',
-    startDate: '2026-11-16',
-    endDate: '2026-11-17',
+    startDate: todayPK(),
+    endDate: todayPK(1),
     reason: '',
   });
 
@@ -93,11 +95,12 @@ export const AttendanceModule: React.FC = () => {
 
   const handleSaveStudentAtt = async () => {
     try {
-      await apiFetch('/api/attendance/students/bulk', {
+      const res = await apiFetch('/api/attendance/students/bulk', {
         method: 'POST',
         body: JSON.stringify({ date: dateStr, entries: stuRoster }),
       });
-      notify('Student attendance saved.');
+      if (res.smsFailed) notify(`Attendance saved, but ${res.smsFailed} absence SMS could not be sent.`, 'error');
+      else notify(res.smsSent ? `Attendance saved. ${res.smsSent} absence SMS sent.` : 'Student attendance saved.');
       await loadRoster();
     } catch (err: any) {
       notify(err.message, 'error');
@@ -127,7 +130,7 @@ export const AttendanceModule: React.FC = () => {
         body: JSON.stringify({
           code: kioskCode.trim(),
           date: dateStr,
-          checkInTime: kioskTime,
+          checkInTime: kioskTime || timePK(),
         }),
       });
       setKioskLogs((prev) => [res.record, ...prev.slice(0, 14)]);
@@ -199,6 +202,7 @@ export const AttendanceModule: React.FC = () => {
       notify('Leave application submitted.');
       setLeaveOpen(false);
       await loadRoster();
+      resetLeaveForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }

@@ -20,6 +20,8 @@ import {
   type ReportCardPdfPayload,
   type ReportCardGradingRule,
 } from '../lib/reportCardPdf';
+import { useFormState } from '../lib/useFormState';
+import { todayPK } from '../lib/today';
 
 interface GradingScale {
   id: string;
@@ -124,19 +126,19 @@ export const ExaminationsModule: React.FC = () => {
     [bootstrap?.subjects],
   );
 
-  const [examForm, setExamForm] = useState({
+  const [examForm, setExamForm, resetExamForm] = useFormState({
     name: '',
     examType: 'term',
     gradingScaleId: '',
-    startDate: '2026-12-10',
-    endDate: '2026-12-20',
+    startDate: todayPK(),
+    endDate: todayPK(10),
   });
-  const [paperForm, setPaperForm] = useState({
+  const [paperForm, setPaperForm, resetPaperForm] = useFormState({
     classId: '',
     subjectId: '',
     totalMarks: '100',
     passingMarks: '33',
-    examDate: '2026-12-12',
+    examDate: todayPK(),
   });
 
   const loadExamsAndScales = useCallback(async () => {
@@ -315,6 +317,7 @@ export const ExaminationsModule: React.FC = () => {
       setCreateOpen(false);
       setSelectedExamId(res.examination.id);
       await loadExamsAndScales();
+      resetExamForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -335,6 +338,7 @@ export const ExaminationsModule: React.FC = () => {
       notify('Exam paper scheduled.');
       setPaperOpen(false);
       await loadExamsAndScales();
+      resetPaperForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }

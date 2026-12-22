@@ -9,6 +9,7 @@ import { exportStudentIdCardsPdf } from '../lib/idCardPdf';
 import { exportReportCardPdf, computeAttendanceSummaryFromLogs } from '../lib/reportCardPdf';
 import { authFetch } from '../lib/firebase';
 import { UsersAccess } from '../components/UsersAccess';
+import { useFormState } from '../lib/useFormState';
 
 // ============================================================================
 // PARENT PORTAL (STRICTLY SCOPED TO LINKED CHILDREN)
@@ -223,7 +224,7 @@ export const StudentPortalModule: React.FC = () => {
   const [data, setData] = useState<any>(null);
   const [mobileFeed, setMobileFeed] = useState<any>(null);
   const [hwText, setHwText] = useState('');
-  const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [quizAnswers, setQuizAnswers, resetQuizAnswers] = useFormState<Record<string, number>>({});
   const [checkoutTarget, setCheckoutTarget] = useState<GatewayChallanTarget | null>(null);
 
   const classMap = Object.fromEntries((bootstrap?.classes || []).map((c) => [c.id, c.name]));
@@ -266,6 +267,7 @@ export const StudentPortalModule: React.FC = () => {
       });
       notify(`Quiz submitted! Auto-graded score: ${res.attempt.score}`);
       load();
+      resetQuizAnswers();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -789,7 +791,7 @@ export const CommunicationsModule: React.FC = () => {
   const [notifCategory, setNotifCategory] = useState<'all' | 'fee_alert' | 'attendance_alert' | 'approval_alert' | 'exam_alert' | 'announcement'>('all');
   const [mobileNotifs, setMobileNotifs] = useState<any[]>([]);
   const [smsOverview, setSmsOverview] = useState<any>(null);
-  const [smsForm, setSmsForm] = useState({
+  const [smsForm, setSmsForm, resetSmsForm] = useFormState({
     audience: 'fee_defaulters' as 'fee_defaulters' | 'all_guardians' | 'class_guardians' | 'all_staff' | 'custom',
     classId: '',
     customPhones: '',
@@ -855,7 +857,7 @@ export const CommunicationsModule: React.FC = () => {
           res.failedCount > 0 ? ` (${res.failedCount} failed)` : ''
         }.`,
       );
-      setSmsForm((prev) => ({ ...prev, message: '' }));
+      resetSmsForm();
       await load();
     } catch (err: any) {
       notify(err.message, 'error');

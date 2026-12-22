@@ -3,6 +3,8 @@ import { Plus, Trash2, Printer, CheckCircle, Wallet } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, PrintSheetModal, KpiCard } from '../components/UiPrimitives';
 import { formatPKR, formatDateShort, DAY_NAMES } from '../lib/formatters';
+import { useFormState } from '../lib/useFormState';
+import { todayPK, monthStartPK } from '../lib/today';
 
 // ============================================================================
 // TIMETABLE MODULE (CONFLICT-PREVENTED)
@@ -19,7 +21,7 @@ export const TimetableModule: React.FC = () => {
   const [selectedSectionId, setSelectedSectionId] = useState('');
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
   const [addOpen, setAddOpen] = useState(false);
-  const [slotForm, setSlotForm] = useState({ dayOfWeek: '1', periodCode: 'P1', subjectId: '', teacherId: '', classroomCode: '' });
+  const [slotForm, setSlotForm, resetSlotForm] = useFormState({ dayOfWeek: '1', periodCode: 'P1', subjectId: '', teacherId: '', classroomCode: '' });
 
   const load = useCallback(async () => {
     try {
@@ -52,6 +54,7 @@ export const TimetableModule: React.FC = () => {
       notify('Timetable slot scheduled.');
       setAddOpen(false);
       await load();
+      resetSlotForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -190,7 +193,7 @@ export const StaffModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify } = useErp();
   const [staff, setStaff] = useState<any[]>([]);
   const [addOpen, setAddOpen] = useState(false);
-  const [form, setForm] = useState({ firstName: '', lastName: '', phone: '', department: 'Sciences', designation: 'Subject Teacher', isTeacher: true, basicSalary: '65000', qualification: 'M.Sc' });
+  const [form, setForm, resetForm] = useFormState({ firstName: '', lastName: '', phone: '', department: 'Sciences', designation: 'Subject Teacher', isTeacher: true, basicSalary: '65000', qualification: 'M.Sc' });
 
   const load = useCallback(async () => {
     try {
@@ -212,6 +215,7 @@ export const StaffModule: React.FC = () => {
       notify('Staff member added.');
       setAddOpen(false);
       await load();
+      resetForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -281,7 +285,7 @@ export const PayrollModule: React.FC = () => {
   const { apiFetch, activeCampusId, bootstrap, can, notify } = useErp();
   const [data, setData] = useState<any>(null);
   const [selectedRunId, setSelectedRunId] = useState('');
-  const [monthInput, setMonthInput] = useState('2026-11-01');
+  const [monthInput, setMonthInput] = useState(() => monthStartPK());
   const [printSlip, setPrintSlip] = useState<any | null>(null);
 
   const load = useCallback(async () => {
@@ -418,7 +422,7 @@ export const AccountingModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify, setActiveModule } = useErp();
   const [data, setData] = useState<any>(null);
   const [expOpen, setExpOpen] = useState(false);
-  const [expForm, setExpForm] = useState({ title: '', category: 'Utilities', amount: '', expenseDate: '2026-11-14', vendorId: '', accountId: '' });
+  const [expForm, setExpForm, resetExpForm] = useFormState({ title: '', category: 'Utilities', amount: '', expenseDate: todayPK(), vendorId: '', accountId: '' });
 
   const load = useCallback(async () => {
     try {
@@ -440,6 +444,7 @@ export const AccountingModule: React.FC = () => {
       notify('Expense voucher logged for approval.');
       setExpOpen(false);
       await load();
+      resetExpForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }

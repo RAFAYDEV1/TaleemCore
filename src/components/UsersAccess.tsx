@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useFormState } from '../lib/useFormState';
 import { useErp } from '../context/ErpContext';
 
 interface Props {
@@ -9,12 +10,15 @@ interface Props {
 export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
   const { apiFetch, notify } = useErp();
   const [users, setUsers] = useState<any[] | null>(null);
-  const [form, setForm] = useState({ fullName: '', email: '', roleCode: 'teacher', campusIds: [] as string[] });
+  const [records, setRecords] = useState<Record<string, { id: string; name: string; profileIds: string[] }[]>>({ parent: [], student: [], staff: [] });
+  const [form, setForm, resetForm] = useFormState({ fullName: '', email: '', roleCode: 'teacher', campusIds: [] as string[] });
   const assignable = roles.filter((r) => r.code !== 'super_admin');
 
   const load = useCallback(async () => {
     try {
-      setUsers((await apiFetch('/api/settings/users')).users);
+      const data = await apiFetch('/api/settings/users');
+      setUsers(data.users);
+      setRecords(data.records);
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -32,12 +36,42 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
     }
   };
 
+  const link = async (id: string, recordId: string) => {
+    try {
+      await apiFetch(`/api/settings/users/${id}/record`, { method: 'PUT', body: JSON.stringify({ recordId }) });
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
+  const linkCell = (u: any) => {
+    const kind = u.roleCode === 'parent' || u.roleCode === 'student' ? u.roleCode : 'staff';
+    const list = records[kind] ?? [];
+    const mine = list.filter((r) => r.profileIds.includes(u.id));
+    return (
+      <>
+        {mine.length > 0 && <div className="font-semibold">{mine.map((r) => r.name).join(', ')}</div>}
+        <select
+          aria-label={`Linked record for ${u.fullName}`}
+          value=""
+          onChange={(e) => link(u.id, e.target.value === 'none' ? '' : e.target.value)}
+          className="border border-slate-200 rounded px-2 py-1 max-w-56"
+        >
+          <option value="">{kind === 'parent' ? 'Add a child…' : kind === 'student' ? 'Link student…' : 'Link staff…'}</option>
+          {mine.length > 0 && <option value="none">Unlink</option>}
+          {list.filter((r) => r.profileIds.length === 0).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+        </select>
+      </>
+    );
+  };
+
   const invite = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       await apiFetch('/api/settings/users', { method: 'POST', body: JSON.stringify(form) });
-      notify('User added. They can now sign in with this email (it must be verified).');
-      setForm({ ...form, fullName: '', email: '' });
+      notify('User added. Now link their school record in the list below.');
+      resetForm();
       await load();
     } catch (err: any) {
       notify(err.message, 'error');
@@ -72,11 +106,11 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
         <table className="w-full text-left">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-              <th className="py-2.5 px-4">Name</th><th className="py-2.5 px-4">Email</th><th className="py-2.5 px-4">Role</th><th className="py-2.5 px-4">Status</th><th className="py-2.5 px-4" />
+              <th className="py-2.5 px-4">Name</th><th className="py-2.5 px-4">Email</th><th className="py-2.5 px-4">Role</th><th className="py-2.5 px-4">School record</th><th className="py-2.5 px-4">Status</th><th className="py-2.5 px-4" />
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {!users && <tr><td className="py-3 px-4 text-slate-500" colSpan={5}>Loading…</td></tr>}
+            {!users && <tr><td className="py-3 px-4 text-slate-500" colSpan={6}>Loading…</td></tr>}
             {users?.map((u) => (
               <tr key={u.id}>
                 <td className="py-2.5 px-4 font-semibold">{u.fullName}</td>
@@ -87,6 +121,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
                     {assignable.map((r) => <option key={r.code} value={r.code}>{r.name}</option>)}
                   </select>
                 </td>
+                <td className="py-2.5 px-4">{linkCell(u)}</td>
                 <td className="py-2.5 px-4">{!u.isActive ? 'Deactivated' : u.hasLoggedIn ? 'Active' : 'Invited'}</td>
                 <td className="py-2.5 px-4 text-right">
                   <button onClick={() => patch(u.id, { isActive: !u.isActive })} className="text-indigo-800 font-medium cursor-pointer">

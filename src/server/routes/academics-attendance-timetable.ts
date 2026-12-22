@@ -25,6 +25,7 @@ import {
 import { type ErpRequest, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { dispatchSmsNotification } from '../sms.ts';
+import { todayPK, timePK } from '../../lib/today.ts';
 
 export const academicsAttendanceTimetableRouter = Router();
 
@@ -320,7 +321,7 @@ academicsAttendanceTimetableRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const dateStr = String(req.query.date || new Date().toISOString().slice(0, 10));
+      const dateStr = String(req.query.date || todayPK());
       const sectionId = req.query.sectionId ? String(req.query.sectionId) : null;
 
       const enrs = await db
@@ -388,6 +389,26 @@ academicsAttendanceTimetableRouter.post(
         return;
       }
 
+      // Parents are texted once: not again when the same register is saved a second time.
+      const absentIds = entries.filter((e: any) => e.status === 'absent' && e.studentId).map((e: any) => String(e.studentId));
+      const already = absentIds.length
+        ? await db
+            .select({ id: studentAttendance.studentId })
+            .from(studentAttendance)
+            .where(
+              and(
+                eq(studentAttendance.organizationId, ctx.organizationId),
+                eq(studentAttendance.attendanceDate, String(date)),
+                eq(studentAttendance.status, 'absent'),
+                inArray(studentAttendance.studentId, absentIds),
+              ),
+            )
+        : [];
+      const alreadyAbsent = new Set(already.map((a) => a.id));
+      const stuIds: string[] = absentIds.filter((id: string) => !alreadyAbsent.has(id));
+      let smsSent = 0;
+      let smsFailed = 0;
+
       await db.transaction(async (tx) => {
         for (const item of entries) {
           if (!item.studentId || !item.status || item.status === 'unmarked') continue;
@@ -420,9 +441,7 @@ academicsAttendanceTimetableRouter.post(
       });
 
       const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
-      const absentEntries = entries.filter((e: any) => e.status === 'absent' && e.studentId);
-      if (absentEntries.length > 0 && org?.settings?.autoNotifyAbsentParents && org?.settings?.notificationChannels?.sms) {
-        const stuIds = absentEntries.map((e: any) => String(e.studentId));
+      if (stuIds.length > 0 && org?.settings?.autoNotifyAbsentParents && org?.settings?.notificationChannels?.sms) {
         const stuRows = await db
           .select()
           .from(students)
@@ -434,19 +453,26 @@ academicsAttendanceTimetableRouter.post(
           .where(inArray(studentGuardians.studentId, stuIds));
         const gMap = new Map(gLinks.map((g) => [g.studentId, g]));
 
-        for (const st of stuRows.slice(0, 30)) {
-          const g = gMap.get(st.id);
-          const phone = g?.phone || st.emergencyContact;
-          if (!phone) continue;
-          await dispatchSmsNotification({
-            organizationId: ctx.organizationId,
-            campusId: ctx.activeCampusId,
-            recipientPhone: phone,
-            recipientName: g?.name || `${st.firstName} ${st.lastName} Guardian`,
-            eventCode: 'ATTENDANCE_ABSENT_SMS',
-            title: `Absent Alert (${date})`,
-            message: `${org.name}: ${st.firstName} ${st.lastName} (${st.admissionNumber}) was marked ABSENT on ${date}. Please contact school administration if unexpected.`,
-          });
+        // Ten at a time, so a large school finishes inside the serverless time limit.
+        for (let i = 0; i < stuRows.length; i += 10) {
+          const results = await Promise.all(
+            stuRows.slice(i, i + 10).map((st) => {
+              const g = gMap.get(st.id);
+              const phone = g?.phone || st.emergencyContact;
+              if (!phone) return { sent: false };
+              return dispatchSmsNotification({
+                organizationId: ctx.organizationId,
+                campusId: ctx.activeCampusId,
+                recipientPhone: phone,
+                recipientName: g?.name || `${st.firstName} ${st.lastName} Guardian`,
+                eventCode: 'ATTENDANCE_ABSENT_SMS',
+                title: `Absent Alert (${date})`,
+                message: `${org.name}: ${st.firstName} ${st.lastName} (${st.admissionNumber}) was marked ABSENT on ${date}. Please contact school administration if unexpected.`,
+              }).catch(() => ({ sent: false }));
+            }),
+          );
+          smsSent += results.filter((r) => r.sent).length;
+          smsFailed += results.filter((r) => !r.sent).length;
         }
       }
 
@@ -461,7 +487,7 @@ academicsAttendanceTimetableRouter.post(
         newValues: { date, count: entries.length },
       });
 
-      res.json({ ok: true });
+      res.json({ ok: true, smsSent, smsFailed });
     } catch (err) {
       console.error('Bulk student attendance error:', err);
       res.status(500).json({ error: 'Unable to save student attendance.' });
@@ -475,7 +501,7 @@ academicsAttendanceTimetableRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const dateStr = String(req.query.date || new Date().toISOString().slice(0, 10));
+      const dateStr = String(req.query.date || todayPK());
       const emps = await db
         .select()
         .from(employees)
@@ -714,7 +740,7 @@ academicsAttendanceTimetableRouter.patch(
             await tx
               .update(studentMarks)
               .set({ obtainedMarks: val.toFixed(2), updatedAt: new Date() })
-              .where(eq(studentMarks.id, corr.targetId));
+              .where(and(eq(studentMarks.id, corr.targetId), eq(studentMarks.organizationId, ctx.organizationId)));
           }
         }
 
@@ -959,8 +985,8 @@ academicsAttendanceTimetableRouter.post(
       if (rawCode.startsWith('TALEEMCORE:STU:') || rawCode.startsWith('TALEEMCORE:EMP:')) {
         rawCode = rawCode.split(':').slice(2).join(':').trim();
       }
-      const dateStr = String(req.body?.date || new Date().toISOString().slice(0, 10));
-      const checkInTime = String(req.body?.checkInTime || new Date().toTimeString().slice(0, 5));
+      const dateStr = String(req.body?.date || todayPK());
+      const checkInTime = String(req.body?.checkInTime || timePK());
 
       if (!rawCode) {
         res.status(400).json({ error: 'Enter or scan a Student Admission # or Employee Code.' });

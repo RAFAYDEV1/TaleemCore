@@ -5,6 +5,7 @@ import { rateLimit } from 'express-rate-limit';
 import crypto from 'node:crypto';
 import { requireAuth } from '../middleware/auth.ts';
 import { resolveUserContext, resolveDemoGuest } from './rbac.ts';
+import { requireOwnIds } from './ownIds.ts';
 import { sessionDashboardRouter } from './routes/session-dashboard.ts';
 import { admissionsStudentsRouter } from './routes/admissions-students.ts';
 import { academicsAttendanceTimetableRouter } from './routes/academics-attendance-timetable.ts';
@@ -48,6 +49,7 @@ export function createApp() {
       : requireAuth(req, res, () => resolveUserContext(req, res, next)),
   );
 
+  api.use(requireOwnIds);
   // Any write may have created notifications; push them once the response is out.
   // shortcut: on serverless (Vercel) work after the response can be frozen until the next request; move to a queue or cron if pushes lag.
   api.use((req, res, next) => {

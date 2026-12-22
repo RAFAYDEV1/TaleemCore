@@ -1,94 +1,74 @@
 # TaleemCore ERP
 
-Multi-campus school management system for Pakistani schools: admissions, students, attendance, exams, fees and
-challans, payroll, accounting, LMS, parent/student/teacher portals, and an audit trail.
+School management for private schools in Pakistan. Run admissions, classrooms, fees and staff for one campus or many,
+from one place.
 
-**Stack:** React 19 + Vite + Tailwind 4 (frontend) · Express + `tsx` (API) · PostgreSQL via Drizzle ORM ·
-Firebase Authentication (Google and email/password) · jsPDF (report cards, ID cards, ledgers).
+## Why TaleemCore
 
-## Run locally
+- **One system for the whole school.** Office, teachers, accounts, parents and students work from the same records.
+- **Built for Pakistan.** Fees in PKR, monthly fee challans, late-fee rules, BISE-style grading and an April–March
+  school year.
+- **Multi-campus.** Manage several campuses together and limit staff to the campuses they work in.
+- **Everyone sees only what they should.** Role-based access, with approvals and an audit trail for sensitive changes.
 
-Prerequisites: Node.js 20+, Docker (for Postgres), and a Firebase project.
+## Getting started
 
-1. **Install** (the flag avoids an optional `esbuild` peer-dependency conflict):
-   ```
-   npm install --legacy-peer-deps
-   ```
-2. **Start Postgres:**
-   ```
-   docker run -d --name taleemcore-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=taleemcore -p 5432:5432 -v taleemcore-pgdata:/var/lib/postgresql/data postgres:16
-   ```
-3. **Configure:** copy `.env.example` to `.env` and fill it in (see the table below). For local Postgres use
-   `SQL_HOST=localhost`, user and password `postgres`, `SQL_DB_NAME=taleemcore`.
-4. **Firebase:** create a project, enable the Google and Email/Password sign-in methods, add a Web app, and put its
-   config in `firebase-applet-config.json`. `localhost` is an authorized domain by default.
-5. **Create the tables:**
-   ```
-   npx drizzle-kit push --config src/db/drizzle.config.ts
-   ```
-6. **Run:**
-   - `npm run dev`: Vite dev server with hot reload (slower first load).
-   - `npm run serve`: builds the app and serves it compressed and cached (fast; use this to judge speed).
+1. **Try the demo.** Choose **View Demo School** on the sign-in screen. No account needed; it is read-only.
+2. **Create your account** with Google or your email, and verify your email address.
+3. **Create your school.** Enter its name, campus and city. You become its administrator.
+4. **Invite your team** under **Settings → Users & Access**. Each person signs in with the email you added.
 
-Open http://localhost:3000 (or the `PORT` you set). On first start the server seeds a **demo school** with sample
-data. A new, verified user is asked to create their own school. The sign-in screen also has a read-only demo that needs no account.
+## What you can do
 
-## Environment variables
+### Students and admissions
+- Track inquiries and applications through to enrolment.
+- Keep each student's profile, guardians, enrolment history, attendance, fees, results, documents and discipline record.
+- Import students in bulk from CSV, promote classes, record transfers and print student ID cards.
 
-| Variable | Purpose |
+### Academics
+- Set up classes, sections and subjects, and assign teachers.
+- Build timetables, track syllabus progress and keep the academic calendar.
+- Share homework and study material, and grade submissions.
+
+### Attendance
+- Mark student and staff attendance, or check people in at a QR / ID kiosk.
+- Handle leave requests and attendance corrections.
+
+### Examinations
+- Create exams and papers, enter marks and apply your grading scale.
+- Publish report cards and download them as PDFs, one at a time or for a whole class.
+
+### Fees and accounts
+- Define fee structures and concessions (sibling, merit and more).
+- Generate monthly challans, record cash and bank payments, and apply late fees automatically.
+- Manage accounts, petty cash and expense approvals, and export the daily ledger and vouchers.
+
+### Staff and payroll
+- Keep staff records, run payroll and record salary payments.
+
+### Operations
+- Library issue and return, transport routes, and inventory with stock movements.
+
+### Communication and reporting
+- Publish announcements and in-app notifications; SMS alerts once an SMS provider is connected.
+- View the dashboard, run reports and export them.
+
+## Portals
+
+| Portal | What it shows |
 | --- | --- |
-| `PORT` | HTTP port (default 3000) |
-| `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` | Postgres connection used by the app |
-| `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD` | Postgres login used by `drizzle-kit` (push / migrate) |
-| `GATEWAY_SIGNING_SECRET` | Signs checkout sessions. **Required in production** |
-| `JAZZCASH_*`, `EASYPAISA_*`, `ONEBILL_*` | Live payment gateway keys (see `src/server/paymentGateways.ts`) |
+| **Parent** | Children's attendance, fee challans, report cards and homework |
+| **Student** | Timetable, homework, results, fees and ID card |
+| **Teacher** | Assigned classes, timetable, submissions to grade and a staff gate pass |
 
-## Access model
+A portal fills in once the account is linked to a student, guardian or teacher record.
 
-- Roles (11): super admin, school admin, campus admin, principal, accountant, teacher, HR manager, parent, student and
-  more. Permissions are checked per route in `src/server/rbac.ts`; school admins can also scope users to campuses.
-- **No open signup outside the demo.** A school admin adds people under **Settings → Users & Access**; the person then
-  signs in with that same email (it must be verified; email sign-ups are sent a verification mail automatically).
-- Every write that matters is recorded in the audit log (Settings → Audit Logs).
+## Roles
 
-## Payments
+School administrator, campus administrator, principal, accountant, teacher, HR manager, parent, student and others,
+each with its own permissions.
 
-Online payment confirmation currently works **only in demo schools**: there is no provider callback yet, so confirming
-from the payer's own browser would be unsafe for real money. Cash and bank payments are recorded normally. Real
-JazzCash / Easypaisa / 1Bill support needs a signed server-to-server callback (not built yet).
+## Good to know
 
-## Scripts
-
-| Command | What it does |
-| --- | --- |
-| `npm run dev` | Dev server (API + Vite middleware) |
-| `npm run serve` | Production build, then serve it |
-| `npm test` | Tests (need the local Postgres running and the demo school seeded; DB tests skip otherwise) |
-| `npm run lint` | Type-check (`tsc --noEmit`) |
-| `npm run db:generate` | Generate a SQL migration from `src/db/schema.ts` into `drizzle/` |
-| `npm run db:migrate` | Apply migrations (for fresh databases; local DBs built with `push` already have the tables) |
-
-## Layout
-
-- `server.ts`: Express app (security headers, rate limit, request ids, static/Vite)
-- `src/server/`: RBAC, audit log, seed, SMS, payment gateway helpers, `routes/` (one file per area)
-- `src/db/`: Drizzle schema and connection
-- `src/modules/`: one React screen per ERP module, each lazy-loaded
-- `src/components/`, `src/context/`, `src/lib/`: shared UI, app state, Firebase client, PDF exports
-- `tests/`: Node test runner tests
-
-## Deploy on Vercel
-
-The repo includes `vercel.json`, `api/index.js` and `scripts/build-api.mjs`. The build (`npm run build:vercel`) builds the
-React app into `dist/` and bundles the Express API into `server-dist/app.mjs`, which `api/index.js` serves as one
-serverless function.
-
-1. Create a hosted Postgres database (Neon, Supabase, ...) and create the tables once from your machine:
-   `DATABASE_URL="postgres://..." npx drizzle-kit push --config src/db/drizzle.config.ts`
-2. Import the GitHub repo in Vercel. The settings come from `vercel.json`; leave the framework as "Other".
-3. Set these environment variables in Vercel: `DATABASE_URL`, `GATEWAY_SIGNING_SECRET` (a long random string) (nothing else is needed for the demo). Add your Vercel domain to Firebase → Authentication → Authorized domains.
-4. On Supabase use the **pooler** connection string (the direct host is IPv6-only, which Vercel cannot reach). Use session
-   mode (port 5432) for the first request, which seeds the demo school with a Postgres advisory lock.
-
-Limits on Vercel: file uploads in LMS materials are disabled (serverless disks are read-only and request bodies are capped
-at 4.5 MB), so paste links instead; the rate limiter counts per function instance, not globally.
+- **Online payments** (JazzCash, Easypaisa, 1Bill) can be previewed in the demo only. They are not yet connected to the
+  payment providers, so collect real fees by cash or bank.

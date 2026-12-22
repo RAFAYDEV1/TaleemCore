@@ -17,6 +17,7 @@ import { QrCodeGraphic } from '../components/QrCodeGraphic';
 import { formatDateShort, formatPKR, downloadCsv } from '../lib/formatters';
 import { exportStudentIdCardsPdf } from '../lib/idCardPdf';
 import { exportReportCardPdf, computeAttendanceSummaryFromLogs } from '../lib/reportCardPdf';
+import { useFormState } from '../lib/useFormState';
 
 export const StudentsModule: React.FC = () => {
   const {
@@ -46,7 +47,7 @@ export const StudentsModule: React.FC = () => {
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [csvText, setCsvText] = useState('firstName,lastName,gender,dateOfBirth,guardianName,guardianPhone\nOmar,Farooq,male,2014-04-12,Farooq Ahmed,0300-1122334');
+  const [csvText, setCsvText, resetCsvText] = useFormState('firstName,lastName,gender,dateOfBirth,guardianName,guardianPhone\nOmar,Farooq,male,2014-04-12,Farooq Ahmed,0300-1122334');
 
   const campusClasses = (bootstrap?.classes || []).filter((c) => c.campusId === activeCampusId);
   const campusSections = (bootstrap?.sections || []).filter((s) => s.campusId === activeCampusId);
@@ -56,7 +57,7 @@ export const StudentsModule: React.FC = () => {
   const activeCampusName = bootstrap?.campuses.find((c) => c.id === activeCampusId)?.name || 'Main Campus';
   const activeYearLabel = bootstrap?.academicYears.find((y: any) => y.isActive)?.name || bootstrap?.academicYears[0]?.name || 'AY 2026-27';
 
-  const [addForm, setAddForm] = useState({
+  const [addForm, setAddForm, resetAddForm] = useFormState({
     firstName: '',
     lastName: '',
     gender: 'male',
@@ -70,12 +71,12 @@ export const StudentsModule: React.FC = () => {
     address: 'Lahore',
   });
 
-  const [promoteForm, setPromoteForm] = useState({
+  const [promoteForm, setPromoteForm, resetPromoteForm] = useFormState({
     targetSectionId: campusSections[0]?.id || '',
     targetAcademicYearId: bootstrap?.academicYears[0]?.id || '',
   });
 
-  const [transferForm, setTransferForm] = useState({
+  const [transferForm, setTransferForm, resetTransferForm] = useFormState({
     eventType: 'inter_campus_transfer',
     toCampusId: bootstrap?.campuses.find((c) => c.id !== activeCampusId)?.id || activeCampusId,
     toSectionId: '',
@@ -131,6 +132,7 @@ export const StudentsModule: React.FC = () => {
       notify('Student enrolled successfully.');
       setAddOpen(false);
       await loadDirectory();
+      resetAddForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -155,6 +157,7 @@ export const StudentsModule: React.FC = () => {
       notify(`Imported ${res.imported} students.`);
       setImportOpen(false);
       await loadDirectory();
+      resetCsvText();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -175,6 +178,7 @@ export const StudentsModule: React.FC = () => {
       setPromoteOpen(false);
       setSelectedIds([]);
       await loadDirectory();
+      resetPromoteForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -192,6 +196,7 @@ export const StudentsModule: React.FC = () => {
       setTransferOpen(false);
       setSelectedStudentId(null);
       await loadDirectory();
+      resetTransferForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }

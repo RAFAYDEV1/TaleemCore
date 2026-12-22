@@ -35,7 +35,7 @@ export default defineConfig(() => {
     },
     optimizeDeps: {
       // Pre-bundle heavy deps up front so the dev server doesn't re-optimize (and reload) mid-session.
-      include: ['recharts', 'react-is', 'jspdf', 'qrcode', 'lucide-react', 'firebase/app', 'firebase/auth', 'motion/react'],
+      include: ['recharts', 'react-is', 'jspdf', 'qrcode', 'lucide-react', 'firebase/app', 'firebase/auth'],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

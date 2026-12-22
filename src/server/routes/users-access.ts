@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { eq, and, inArray } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
-import { profiles, roles, userRoles, campuses } from '../../db/schema.ts';
+import { profiles, roles, userRoles, campuses, students, guardians, studentGuardians, employees } from '../../db/schema.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 
@@ -20,6 +20,25 @@ async function validCampusIds(orgId: string, ids: unknown): Promise<string[] | n
     .from(campuses)
     .where(and(eq(campuses.organizationId, orgId), inArray(campuses.id, wanted)));
   return rows.length === new Set(wanted).size ? [...new Set(wanted)] : null;
+}
+
+// Which school record a sign-in belongs to: parents pick a child, students themselves, everyone else a staff member.
+async function loadRecords(orgId: string) {
+  const [kids, links, staff] = await Promise.all([
+    db.select().from(students).where(eq(students.organizationId, orgId)),
+    db
+      .select({ studentId: studentGuardians.studentId, profileId: guardians.profileId })
+      .from(studentGuardians)
+      .innerJoin(guardians, eq(studentGuardians.guardianId, guardians.id))
+      .where(eq(studentGuardians.organizationId, orgId)),
+    db.select().from(employees).where(eq(employees.organizationId, orgId)),
+  ]);
+  const studentName = (s: (typeof kids)[number]) => `${s.firstName} ${s.lastName} (${s.admissionNumber})`;
+  return {
+    student: kids.map((s) => ({ id: s.id, name: studentName(s), profileIds: s.profileId ? [s.profileId] : [] })),
+    parent: kids.map((s) => ({ id: s.id, name: studentName(s), profileIds: links.filter((l) => l.studentId === s.id && l.profileId).map((l) => l.profileId!) })),
+    staff: staff.map((e) => ({ id: e.id, name: `${e.firstName} ${e.lastName} (${e.employeeCode})`, profileIds: e.profileId ? [e.profileId] : [] })),
+  };
 }
 
 usersAccessRouter.get('/settings/users', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
@@ -42,10 +61,80 @@ usersAccessRouter.get('/settings/users', requirePermission('settings.manage'), a
       .where(eq(profiles.organizationId, ctx.organizationId));
     res.json({
       users: rows.map(({ firebaseUid, ...u }) => ({ ...u, hasLoggedIn: Boolean(firebaseUid) })),
+      records: await loadRecords(ctx.organizationId),
     });
   } catch (err) {
     console.error('List users error:', err);
     res.status(500).json({ error: 'Unable to load users.' });
+  }
+});
+
+usersAccessRouter.put('/settings/users/:id/record', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const recordId = req.body?.recordId ? String(req.body.recordId) : null;
+    const [user] = await db
+      .select({ id: profiles.id, roleCode: roles.code })
+      .from(profiles)
+      .innerJoin(userRoles, eq(userRoles.userId, profiles.id))
+      .innerJoin(roles, eq(roles.id, userRoles.roleId))
+      .where(and(eq(profiles.id, String(req.params.id)), eq(profiles.organizationId, ctx.organizationId)))
+      .limit(1);
+    if (!user) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const kind = user.roleCode === 'parent' || user.roleCode === 'student' ? user.roleCode : 'staff';
+    const record = recordId ? (await loadRecords(ctx.organizationId))[kind].find((r) => r.id === recordId) : null;
+    if (recordId && !record) {
+      res.status(400).json({ error: 'That record is not part of your school.' });
+      return;
+    }
+    if (record?.profileIds.some((p) => p !== user.id)) {
+      res.status(409).json({ error: 'That record is already linked to another user.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      // A parent collects children one by one; an empty choice unlinks everything.
+      if (kind !== 'parent' || !recordId) {
+        for (const table of [students, guardians, employees]) {
+          await tx.update(table).set({ profileId: null }).where(and(eq(table.organizationId, ctx.organizationId), eq(table.profileId, user.id)));
+        }
+      }
+      if (!recordId) return;
+      if (kind === 'parent') {
+        const links = await tx
+          .select({ guardianId: studentGuardians.guardianId, isPrimary: studentGuardians.isPrimary })
+          .from(studentGuardians)
+          .where(and(eq(studentGuardians.organizationId, ctx.organizationId), eq(studentGuardians.studentId, recordId)));
+        const link = links.find((l) => l.isPrimary) ?? links[0];
+        if (!link) throw new Error('NO_GUARDIAN');
+        await tx.update(guardians).set({ profileId: user.id }).where(eq(guardians.id, link.guardianId));
+      } else {
+        const table = kind === 'student' ? students : employees;
+        await tx.update(table).set({ profileId: user.id }).where(eq(table.id, recordId));
+      }
+    });
+
+    await writeAuditLog({
+      organizationId: ctx.organizationId,
+      actorUserId: ctx.profileId,
+      actorName: ctx.fullName,
+      action: 'LINK_USER_RECORD',
+      module: 'settings',
+      tableName: 'profiles',
+      recordId: user.id,
+      newValues: { kind, recordId },
+    });
+    res.json({ ok: true });
+  } catch (err: any) {
+    if (err?.message === 'NO_GUARDIAN') {
+      res.status(400).json({ error: 'That student has no guardian on file.' });
+      return;
+    }
+    console.error('Link record error:', err);
+    res.status(500).json({ error: 'Unable to link the record.' });
   }
 });
 
@@ -181,6 +270,9 @@ usersAccessRouter.patch('/settings/users/:id', requirePermission('settings.manag
     await db.transaction(async (tx) => {
       await tx.update(profiles).set(set).where(eq(profiles.id, id));
       if (newRole) {
+        for (const table of [students, guardians, employees]) {
+          await tx.update(table).set({ profileId: null }).where(and(eq(table.organizationId, ctx.organizationId), eq(table.profileId, id)));
+        }
         await tx.delete(userRoles).where(eq(userRoles.userId, id));
         await tx.insert(userRoles).values({ userId: id, roleId: newRole.id, organizationId: ctx.organizationId });
       }

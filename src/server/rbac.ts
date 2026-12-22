@@ -1,5 +1,5 @@
 import type { Response, NextFunction } from 'express';
-import { eq, and, asc } from 'drizzle-orm';
+import { eq, and, asc, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   organizations,
@@ -412,14 +412,14 @@ export const resolveUserContext = async (
     }
 
     // Load permissions for the effective role from org's roles table (falls back to default matrix)
-    const [[roleDef], orgCampuses, years, [ownEmployee], [ownGuardian], [ownStudent]] = await Promise.all([
+    const [[roleDef], orgCampuses, years, [ownEmployee], ownGuardians, [ownStudent]] = await Promise.all([
       db.select().from(roles).where(and(eq(roles.organizationId, org.id), eq(roles.code, effectiveRole))).limit(1),
       db.select().from(campuses).where(eq(campuses.organizationId, org.id)).orderBy(asc(campuses.createdAt)),
       db.select().from(academicYears).where(eq(academicYears.organizationId, org.id)),
       db.select({ id: employees.id }).from(employees)
         .where(and(eq(employees.organizationId, org.id), eq(employees.profileId, profile.id))).limit(1),
       db.select({ id: guardians.id }).from(guardians)
-        .where(and(eq(guardians.organizationId, org.id), eq(guardians.profileId, profile.id))).limit(1),
+        .where(and(eq(guardians.organizationId, org.id), eq(guardians.profileId, profile.id))),
       db.select({ id: students.id }).from(students)
         .where(and(eq(students.organizationId, org.id), eq(students.profileId, profile.id))).limit(1),
     ]);
@@ -487,7 +487,7 @@ export const resolveUserContext = async (
       linkedEmployeeId = demoEmp?.id ?? null;
     }
 
-    linkedGuardianId = ownGuardian?.id ?? null;
+    linkedGuardianId = ownGuardians[0]?.id ?? null;
 
     if (!linkedGuardianId && org.isDemo && effectiveRole === 'parent') {
       const [demoGuardian] = await db
@@ -499,11 +499,13 @@ export const resolveUserContext = async (
       linkedGuardianId = demoGuardian?.id ?? null;
     }
 
-    if (linkedGuardianId) {
+    // Siblings can each have their own guardian record, so a parent may hold several.
+    const guardianIds = ownGuardians.length ? ownGuardians.map((g) => g.id) : linkedGuardianId ? [linkedGuardianId] : [];
+    if (guardianIds.length) {
       const links = await db
         .select({ studentId: studentGuardians.studentId })
         .from(studentGuardians)
-        .where(eq(studentGuardians.guardianId, linkedGuardianId));
+        .where(inArray(studentGuardians.guardianId, guardianIds));
       linkedStudentIds = links.map((l) => l.studentId);
     }
 

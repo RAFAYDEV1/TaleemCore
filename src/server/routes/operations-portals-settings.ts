@@ -43,6 +43,7 @@ import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { dispatchSmsNotification, getSmsGatewayStatus, normalizePhoneE164 } from '../sms.ts';
 import { deriveOneBillConsumerId, resolveGatewayFlags } from '../paymentGateways.ts';
+import { todayPK } from '../../lib/today.ts';
 
 export const operationsPortalsSettingsRouter = Router();
 
@@ -125,8 +126,8 @@ operationsPortalsSettingsRouter.post('/library/issue', requirePermission('librar
           borrowerName: String(borrowerName),
           studentId: studentId || null,
           employeeId: employeeId || null,
-          issuedAt: new Date().toISOString().slice(0, 10),
-          dueDate: String(dueDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)),
+          issuedAt: todayPK(),
+          dueDate: String(dueDate || todayPK(14)),
           status: 'issued',
         })
         .returning();
@@ -162,7 +163,7 @@ operationsPortalsSettingsRouter.post(
         const [saved] = await tx
           .update(bookIssues)
           .set({
-            returnedAt: new Date().toISOString().slice(0, 10),
+            returnedAt: todayPK(),
             fineAmount: fine.toFixed(2),
             status: 'returned',
           })
@@ -619,7 +620,8 @@ operationsPortalsSettingsRouter.get(
         assignments: hw,
         submissions: hwSubs,
         materials,
-        quizzes: quizList,
+        // The answer key stays on the server.
+        quizzes: quizList.map((q) => ({ ...q, questions: q.questions.map(({ correctOptionIndex: _, ...rest }) => rest) })),
         quizAttempts: attempts,
         libraryIssues: books,
         announcements: orgAnnouncements,
@@ -647,14 +649,7 @@ operationsPortalsSettingsRouter.get(
         .where(eq(announcements.organizationId, ctx.organizationId))
         .orderBy(desc(announcements.publishedAt));
 
-      const notifs = await db
-        .select()
-        .from(notifications)
-        .where(eq(notifications.organizationId, ctx.organizationId))
-        .orderBy(desc(notifications.createdAt))
-        .limit(50);
-
-      res.json({ announcements: ann, notifications: await loadNotifications(ctx, notifs.length) });
+      res.json({ announcements: ann, notifications: await loadNotifications(ctx, 50) });
     } catch (err) {
       console.error('Communications fetch error:', err);
       res.status(500).json({ error: 'Unable to load announcements & notifications.' });

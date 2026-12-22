@@ -14,6 +14,7 @@ import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, KpiCard, EmptyState } from '../components/UiPrimitives';
 import { formatPKR, formatDateShort, downloadCsv } from '../lib/formatters';
 import { exportDailyLedgerPdf, exportExpenseVoucherPdf } from '../lib/dailyLedgerPdf';
+import { todayPK, monthStartPK } from '../lib/today';
 
 const EXPENSE_CATEGORIES = [
   'Stationery & Printing',
@@ -48,7 +49,7 @@ export const PettyCashExpensesModule: React.FC = () => {
     title: '',
     category: 'Stationery & Printing',
     amount: '',
-    expenseDate: new Date().toISOString().slice(0, 10),
+    expenseDate: todayPK(),
     payeeName: '',
     receiptRef: '',
     vendorId: '',
@@ -75,7 +76,7 @@ export const PettyCashExpensesModule: React.FC = () => {
   const [replenishing, setReplenishing] = useState(false);
 
   // Daily Ledger state
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = todayPK();
   const [ledgerStart, setLedgerStart] = useState(todayIso);
   const [ledgerEnd, setLedgerEnd] = useState(todayIso);
   const [ledgerAccountId, setLedgerAccountId] = useState('all');
@@ -142,7 +143,7 @@ export const PettyCashExpensesModule: React.FC = () => {
         title: '',
         category: 'Stationery & Printing',
         amount: '',
-        expenseDate: new Date().toISOString().slice(0, 10),
+        expenseDate: todayPK(),
         payeeName: '',
         receiptRef: '',
         vendorId: '',
@@ -224,27 +225,14 @@ export const PettyCashExpensesModule: React.FC = () => {
   };
 
   const applyDatePreset = (preset: 'today' | 'yesterday' | 'week' | 'month') => {
-    const now = new Date();
-    const toIso = (d: Date) => d.toISOString().slice(0, 10);
-    if (preset === 'today') {
-      const d = toIso(now);
-      setLedgerStart(d);
-      setLedgerEnd(d);
-    } else if (preset === 'yesterday') {
-      const y = new Date(now);
-      y.setUTCDate(y.getUTCDate() - 1);
-      const d = toIso(y);
-      setLedgerStart(d);
-      setLedgerEnd(d);
-    } else if (preset === 'week') {
-      const w = new Date(now);
-      w.setUTCDate(w.getUTCDate() - 6);
-      setLedgerStart(toIso(w));
-      setLedgerEnd(toIso(now));
-    } else {
-      setLedgerStart(`${toIso(now).slice(0, 7)}-01`);
-      setLedgerEnd(toIso(now));
-    }
+    const [start, end] = {
+      today: [todayPK(), todayPK()],
+      yesterday: [todayPK(-1), todayPK(-1)],
+      week: [todayPK(-6), todayPK()],
+      month: [monthStartPK(), todayPK()],
+    }[preset];
+    setLedgerStart(start);
+    setLedgerEnd(end);
   };
 
   const handleExportDailyCsv = () => {

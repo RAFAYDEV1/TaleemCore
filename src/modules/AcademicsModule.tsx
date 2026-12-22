@@ -3,6 +3,8 @@ import { Plus, Calendar, BookOpen, CheckSquare } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal } from '../components/UiPrimitives';
 import { formatDateShort } from '../lib/formatters';
+import { useFormState } from '../lib/useFormState';
+import { todayPK } from '../lib/today';
 
 export const AcademicsModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify, refreshBootstrap } = useErp();
@@ -13,10 +15,10 @@ export const AcademicsModule: React.FC = () => {
   const [allocModal, setAllocModal] = useState(false);
   const [eventModal, setEventModal] = useState(false);
 
-  const [clsForm, setClsForm] = useState({ name: '', code: '', numericOrder: '13', capacity: '40' });
-  const [secForm, setSecForm] = useState({ classId: '', name: 'Section C', capacity: '35' });
-  const [allocForm, setAllocForm] = useState({ teacherId: '', sectionId: '', subjectId: '' });
-  const [evForm, setEvForm] = useState({ title: '', eventType: 'event', startDate: '2026-12-01', isHoliday: false });
+  const [clsForm, setClsForm, resetClsForm] = useFormState({ name: '', code: '', numericOrder: '13', capacity: '40' });
+  const [secForm, setSecForm, resetSecForm] = useFormState({ classId: '', name: 'Section C', capacity: '35' });
+  const [allocForm, setAllocForm, resetAllocForm] = useFormState({ teacherId: '', sectionId: '', subjectId: '' });
+  const [evForm, setEvForm, resetEvForm] = useFormState({ title: '', eventType: 'event', startDate: todayPK(), isHoliday: false });
 
   const load = useCallback(async () => {
     try {
@@ -38,6 +40,7 @@ export const AcademicsModule: React.FC = () => {
       notify('Class created.');
       setClassModal(false);
       await Promise.all([load(), refreshBootstrap()]);
+      resetClsForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -53,6 +56,7 @@ export const AcademicsModule: React.FC = () => {
       notify('Section added.');
       setSecModal(false);
       await Promise.all([load(), refreshBootstrap()]);
+      resetSecForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -93,6 +97,7 @@ export const AcademicsModule: React.FC = () => {
       notify('Teacher subject allocation saved.');
       setAllocModal(false);
       await load();
+      resetAllocForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -110,6 +115,7 @@ export const AcademicsModule: React.FC = () => {
       notify('Calendar event added.');
       setEventModal(false);
       await load();
+      resetEvForm();
     } catch (err: any) {
       notify(err.message, 'error');
     }

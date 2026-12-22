@@ -1,8 +1,9 @@
 import { Router } from 'express';
-import { eq, and, desc, asc, inArray } from 'drizzle-orm';
+import { eq, and, desc, asc, inArray, like, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   admissionApplications,
+  organizations,
   students,
   guardians,
   studentGuardians,
@@ -21,6 +22,7 @@ import {
 } from '../../db/schema.ts';
 import { type ErpRequest, requirePermission } from '../rbac.ts';
 import { writeAuditLog, sanitizeCsvCell } from '../audit.ts';
+import { todayPK } from '../../lib/today.ts';
 
 export const admissionsStudentsRouter = Router();
 
@@ -52,6 +54,20 @@ admissionsStudentsRouter.get(
   },
 );
 
+/** Returns a generator for the next admission or application numbers. Holds a per-school lock until the transaction ends. */
+async function numbering(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], orgId: string, kind: 'admission' | 'application') {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'numbering:' + orgId}))`);
+  const [org] = await tx.select({ prefix: organizations.admissionPrefix }).from(organizations).where(eq(organizations.id, orgId));
+  const year = todayPK().slice(0, 4);
+  const [table, column, start] =
+    kind === 'admission'
+      ? ([students, students.admissionNumber, `${org.prefix}-${year.slice(2)}-`] as const)
+      : ([admissionApplications, admissionApplications.applicationNo, `ADM-${year}-`] as const);
+  const rows = await tx.select({ no: column }).from(table).where(and(eq(table.organizationId, orgId), like(column, `${start}%`)));
+  let last = Math.max(0, ...rows.map((r) => Number(r.no.slice(start.length)) || 0));
+  return () => `${start}${String(++last).padStart(4, '0')}`;
+}
+
 admissionsStudentsRouter.post(
   '/admissions',
   requirePermission('admissions.manage'),
@@ -63,44 +79,47 @@ admissionsStudentsRouter.post(
         res.status(400).json({ error: 'Missing required applicant or guardian fields.' });
         return;
       }
-      const appNo = `ADM-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const [created] = await db
-        .insert(admissionApplications)
-        .values({
-          organizationId: ctx.organizationId,
-          campusId: ctx.activeCampusId,
-          academicYearId: ctx.activeAcademicYearId,
-          stage: b.stage === 'inquiry' ? 'inquiry' : 'application',
-          applicationNo: appNo,
-          firstName: String(b.firstName).trim(),
-          lastName: String(b.lastName).trim(),
-          gender: String(b.gender || 'male'),
-          dateOfBirth: String(b.dateOfBirth || '2015-01-01'),
-          bFormNumber: b.bFormNumber ? String(b.bFormNumber) : null,
-          previousSchool: b.previousSchool ? String(b.previousSchool) : null,
-          targetClassId: String(b.targetClassId),
-          fatherName: String(b.fatherName).trim(),
-          motherName: b.motherName ? String(b.motherName) : null,
-          guardianName: String(b.guardianName || b.fatherName).trim(),
-          guardianPhone: String(b.guardianPhone).trim(),
-          guardianEmail: b.guardianEmail ? String(b.guardianEmail) : null,
-          guardianCnic: b.guardianCnic ? String(b.guardianCnic) : null,
-          address: String(b.address || 'Lahore'),
-          city: String(b.city || 'Lahore'),
-          status: b.stage === 'inquiry' ? 'new' : String(b.status || 'new'),
-          admissionFeePaid: Boolean(b.admissionFeePaid),
-          admissionFeeAmount: String(Number(b.admissionFeeAmount || 15000).toFixed(2)),
-          statusLogs: [
-            {
-              from: null,
-              to: 'new',
-              by: ctx.fullName,
-              at: new Date().toISOString(),
-              remarks: 'Application created',
-            },
-          ],
-        })
-        .returning();
+      const created = await db.transaction(async (tx) => {
+        const appNo = (await numbering(tx, ctx.organizationId, 'application'))();
+        const [row] = await tx
+          .insert(admissionApplications)
+          .values({
+            organizationId: ctx.organizationId,
+            campusId: ctx.activeCampusId,
+            academicYearId: ctx.activeAcademicYearId,
+            stage: b.stage === 'inquiry' ? 'inquiry' : 'application',
+            applicationNo: appNo,
+            firstName: String(b.firstName).trim(),
+            lastName: String(b.lastName).trim(),
+            gender: String(b.gender || 'male'),
+            dateOfBirth: String(b.dateOfBirth || '2015-01-01'),
+            bFormNumber: b.bFormNumber ? String(b.bFormNumber) : null,
+            previousSchool: b.previousSchool ? String(b.previousSchool) : null,
+            targetClassId: String(b.targetClassId),
+            fatherName: String(b.fatherName).trim(),
+            motherName: b.motherName ? String(b.motherName) : null,
+            guardianName: String(b.guardianName || b.fatherName).trim(),
+            guardianPhone: String(b.guardianPhone).trim(),
+            guardianEmail: b.guardianEmail ? String(b.guardianEmail) : null,
+            guardianCnic: b.guardianCnic ? String(b.guardianCnic) : null,
+            address: String(b.address || 'Lahore'),
+            city: String(b.city || 'Lahore'),
+            status: b.stage === 'inquiry' ? 'new' : String(b.status || 'new'),
+            admissionFeePaid: Boolean(b.admissionFeePaid),
+            admissionFeeAmount: String(Number(b.admissionFeeAmount || 15000).toFixed(2)),
+            statusLogs: [
+              {
+                from: null,
+                to: 'new',
+                by: ctx.fullName,
+                at: new Date().toISOString(),
+                remarks: 'Application created',
+              },
+            ],
+          })
+          .returning();
+        return row;
+      });
 
       await writeAuditLog({
         organizationId: ctx.organizationId,
@@ -233,11 +252,7 @@ admissionsStudentsRouter.post(
           throw new Error('INVALID_SECTION');
         }
 
-        const existingOrgStudents = await tx
-          .select({ id: students.id })
-          .from(students)
-          .where(eq(students.organizationId, ctx.organizationId));
-        const admNo = `CGS-26-${String(existingOrgStudents.length + 1).padStart(4, '0')}`;
+        const admNo = (await numbering(tx, ctx.organizationId, 'admission'))();
 
         const [student] = await tx
           .insert(students)
@@ -252,7 +267,7 @@ admissionsStudentsRouter.post(
             dateOfBirth: app.dateOfBirth,
             bFormNumber: app.bFormNumber,
             previousSchool: app.previousSchool,
-            admissionDate: new Date().toISOString().slice(0, 10),
+            admissionDate: todayPK(),
             address: app.address,
             city: app.city,
             emergencyContact: app.guardianPhone,
@@ -303,7 +318,7 @@ admissionsStudentsRouter.post(
             classId: sec.classId,
             sectionId: sec.id,
             rollNumber: rollNo,
-            enrollmentDate: new Date().toISOString().slice(0, 10),
+            enrollmentDate: todayPK(),
             status: 'active',
             isCurrent: true,
           })
@@ -596,11 +611,7 @@ admissionsStudentsRouter.post(
           .limit(1);
         if (!sec) throw new Error('INVALID_SECTION');
 
-        const existingCount = await tx
-          .select({ id: students.id })
-          .from(students)
-          .where(eq(students.organizationId, ctx.organizationId));
-        const admNo = b.admissionNumber || `CGS-26-${String(existingCount.length + 1).padStart(4, '0')}`;
+        const admNo = b.admissionNumber || (await numbering(tx, ctx.organizationId, 'admission'))();
 
         const [stu] = await tx
           .insert(students)
@@ -614,7 +625,7 @@ admissionsStudentsRouter.post(
             dateOfBirth: String(b.dateOfBirth || '2014-01-01'),
             bFormNumber: b.bFormNumber || null,
             bloodGroup: b.bloodGroup || null,
-            admissionDate: new Date().toISOString().slice(0, 10),
+            admissionDate: todayPK(),
             address: String(b.address || 'Lahore'),
             city: String(b.city || 'Lahore'),
             emergencyContact: String(b.guardianPhone).trim(),
@@ -665,7 +676,7 @@ admissionsStudentsRouter.post(
             classId: sec.classId,
             sectionId: sec.id,
             rollNumber: rollNo,
-            enrollmentDate: new Date().toISOString().slice(0, 10),
+            enrollmentDate: todayPK(),
             isCurrent: true,
           })
           .returning();
@@ -771,7 +782,7 @@ admissionsStudentsRouter.post(
 
       const record = {
         id: `disc-${Date.now()}`,
-        date: String(req.body.date || new Date().toISOString().slice(0, 10)),
+        date: String(req.body.date || todayPK()),
         severity: String(req.body.severity || 'minor'),
         title: String(req.body.title || 'Behavioral Note'),
         action: String(req.body.action || 'Counseling & Parent Intimation'),
@@ -825,7 +836,7 @@ admissionsStudentsRouter.post(
           tcNumber: tcNo,
           remarks: remarks || null,
           approvedBy: ctx.profileId,
-          eventDate: new Date().toISOString().slice(0, 10),
+          eventDate: todayPK(),
         });
 
         if (eventType === 'inter_campus_transfer' && toCampusId && toSectionId) {
@@ -946,7 +957,7 @@ admissionsStudentsRouter.post(
               classId: sec.classId,
               sectionId: sec.id,
               rollNumber: String(rollIdx).padStart(2, '0'),
-              enrollmentDate: new Date().toISOString().slice(0, 10),
+              enrollmentDate: todayPK(),
               status: 'active',
               isCurrent: true,
             })
@@ -961,7 +972,7 @@ admissionsStudentsRouter.post(
             fromAcademicYearId: ctx.activeAcademicYearId,
             toAcademicYearId: targetAcademicYearId,
             approvedBy: ctx.profileId,
-            eventDate: new Date().toISOString().slice(0, 10),
+            eventDate: todayPK(),
             remarks: `Promoted to section ${sec.name}`,
           });
           count++;
@@ -993,11 +1004,7 @@ admissionsStudentsRouter.post(
         const [sec] = await tx.select().from(sections).where(eq(sections.id, sectionId)).limit(1);
         if (!sec) throw new Error('INVALID_SECTION');
 
-        const existingOrgStudents = await tx
-          .select({ id: students.id })
-          .from(students)
-          .where(eq(students.organizationId, ctx.organizationId));
-        let seq = existingOrgStudents.length;
+        const nextNumber = await numbering(tx, ctx.organizationId, 'admission');
 
         const existingSecEnrs = await tx
           .select({ id: studentEnrollments.id })
@@ -1013,9 +1020,8 @@ admissionsStudentsRouter.post(
         let inserted = 0;
         for (const r of rows.slice(0, 100)) {
           if (!r.firstName || !r.lastName) continue;
-          seq += 1;
           rollSeq += 1;
-          const admNo = `CGS-26-${String(seq).padStart(4, '0')}`;
+          const admNo = nextNumber();
           const [stu] = await tx
             .insert(students)
             .values({
@@ -1027,7 +1033,7 @@ admissionsStudentsRouter.post(
               gender: String(r.gender || 'male').toLowerCase(),
               dateOfBirth: String(r.dateOfBirth || '2014-01-01'),
               bFormNumber: r.bFormNumber ? String(r.bFormNumber) : null,
-              admissionDate: new Date().toISOString().slice(0, 10),
+              admissionDate: todayPK(),
               address: String(r.address || 'Lahore'),
               city: String(r.city || 'Lahore'),
               emergencyContact: String(r.guardianPhone || '0300-0000000'),
@@ -1059,7 +1065,7 @@ admissionsStudentsRouter.post(
             classId: sec.classId,
             sectionId: sec.id,
             rollNumber: String(rollSeq).padStart(2, '0'),
-            enrollmentDate: new Date().toISOString().slice(0, 10),
+            enrollmentDate: todayPK(),
             isCurrent: true,
           });
           inserted++;

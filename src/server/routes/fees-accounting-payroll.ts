@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { eq, and, desc, asc, sql, inArray, gte, lte } from 'drizzle-orm';
+import { eq, ne, isNull, or, and, desc, asc, sql, inArray, gte, lte } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   organizations,
@@ -38,6 +38,7 @@ import {
   verifyCheckoutSession,
   type PakistaniGatewayProvider,
 } from '../paymentGateways.ts';
+import { todayPK } from '../../lib/today.ts';
 
 export const feesAccountingPayrollRouter = Router();
 
@@ -170,7 +171,7 @@ feesAccountingPayrollRouter.get(
           campusId: ctx.activeCampusId,
           actorUserId: ctx.profileId,
           actorName: ctx.fullName,
-          asOfDate: new Date().toISOString().slice(0, 10),
+          asOfDate: todayPK(),
         });
         if (autoRes.appliedCount > 0) {
           await writeAuditLog({
@@ -214,7 +215,7 @@ feesAccountingPayrollRouter.get(
       const campusAccounts = await db
         .select()
         .from(accounts)
-        .where(eq(accounts.organizationId, ctx.organizationId));
+        .where(and(eq(accounts.organizationId, ctx.organizationId), or(eq(accounts.campusId, ctx.activeCampusId), isNull(accounts.campusId))));
 
       const enrRows = await db
         .select({
@@ -540,7 +541,7 @@ feesAccountingPayrollRouter.post(
               enrollmentId: row.enrollment.id,
               invoiceNumber: `${typePrefix}-${ymCode}-${seq}`,
               billingMonth: String(billingMonth),
-              issueDate: issueDate ? String(issueDate) : new Date().toISOString().slice(0, 10),
+              issueDate: issueDate ? String(issueDate) : todayPK(),
               dueDate: String(dueDate),
               items: lineItems,
               subtotalAmount: subtotal.toFixed(2),
@@ -711,7 +712,7 @@ feesAccountingPayrollRouter.get(
       const asOfDate =
         typeof req.query.asOfDate === 'string' && req.query.asOfDate
           ? req.query.asOfDate
-          : new Date().toISOString().slice(0, 10);
+          : todayPK();
 
       const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
       const graceDays = Number(org?.settings?.lateFeeGraceDays ?? 5);
@@ -832,7 +833,7 @@ feesAccountingPayrollRouter.post(
       const asOfDate =
         typeof req.body?.asOfDate === 'string' && req.body.asOfDate
           ? req.body.asOfDate
-          : new Date().toISOString().slice(0, 10);
+          : todayPK();
 
       const resBatch = await applyDueLateFeesForCampus({
         organizationId: ctx.organizationId,
@@ -904,22 +905,31 @@ feesAccountingPayrollRouter.post(
       }
 
       const result = await db.transaction(async (tx) => {
-        // Idempotency guard
-        const [existingPay] = await tx
-          .select()
-          .from(payments)
-          .where(eq(payments.idempotencyKey, idempotencyKey))
-          .limit(1);
-        if (existingPay) {
-          return { payment: existingPay, deduplicated: true };
-        }
-
         // Row lock on invoice to prevent concurrent overpayment
         const lockedRows = await tx.execute(
           sql`SELECT id, total_amount, paid_amount, status, student_id, campus_id, invoice_number FROM invoices WHERE id = ${req.params.id} AND organization_id = ${ctx.organizationId} FOR UPDATE`,
         );
         const invRow: any = lockedRows.rows[0];
-        if (!invRow) throw new Error('INVOICE_NOT_FOUND');
+        if (!invRow || !canUserPayInvoice(ctx, invRow.student_id, invRow.campus_id)) throw new Error('INVOICE_NOT_FOUND');
+
+        // Checked after the lock, so a repeat of the same request waits and then sees the first one.
+        const [existingPay] = await tx
+          .select()
+          .from(payments)
+          .where(and(eq(payments.idempotencyKey, idempotencyKey), eq(payments.organizationId, ctx.organizationId)))
+          .limit(1);
+        if (existingPay) {
+          return { payment: existingPay, deduplicated: true };
+        }
+
+        // The money can only go into an account of the challan's campus (or a school-wide one).
+        const usable = (
+          await tx.select().from(accounts).where(and(eq(accounts.organizationId, ctx.organizationId), eq(accounts.isActive, true)))
+        ).filter((a) => !a.campusId || a.campusId === invRow.campus_id);
+        const account = accountId
+          ? usable.find((a) => a.id === accountId)
+          : usable.find((a) => a.accountType !== 'petty_cash');
+        if (accountId && !account) throw new Error('ACCOUNT_NOT_FOUND');
 
         const remaining = Number(invRow.total_amount) - Number(invRow.paid_amount);
         if (amountNum > remaining + 0.01) {
@@ -938,7 +948,7 @@ feesAccountingPayrollRouter.post(
           })
           .where(eq(invoices.id, req.params.id));
 
-        const receiptNo = `RCPT-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
+        const receiptNo = `RCPT-${todayPK().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
         const payRef = `PAY-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
 
         const [pmt] = await tx
@@ -960,15 +970,7 @@ feesAccountingPayrollRouter.post(
           .returning();
 
         // Update destination account + immutable financial transaction
-        let targetAccountId = accountId;
-        if (!targetAccountId) {
-          const [defaultAcc] = await tx
-            .select()
-            .from(accounts)
-            .where(eq(accounts.organizationId, ctx.organizationId))
-            .limit(1);
-          targetAccountId = defaultAcc?.id || null;
-        }
+        const targetAccountId = account?.id;
 
         if (targetAccountId) {
           await tx.execute(
@@ -1007,6 +1009,10 @@ feesAccountingPayrollRouter.post(
     } catch (err: any) {
       if (err?.message === 'INVOICE_NOT_FOUND') {
         res.status(404).json({ error: 'Fee challan not found.' });
+        return;
+      }
+      if (err?.message === 'ACCOUNT_NOT_FOUND') {
+        res.status(400).json({ error: 'That account does not belong to the challan\'s campus.' });
         return;
       }
       if (String(err?.message || '').startsWith('OVERPAYMENT:')) {
@@ -1225,21 +1231,24 @@ feesAccountingPayrollRouter.post('/fees/gateway/1bill-inquiry', async (req: ErpR
       return;
     }
 
-    const rows = await db
-      .select({ invoice: invoices, student: students })
+    // shortcut: a consumer ID is a hash, so every challan's number is compared here; store the ID in a column if a school passes ~50k challans.
+    const keys = await db
+      .select({ id: invoices.id, invoiceNumber: invoices.invoiceNumber, studentId: invoices.studentId, campusId: invoices.campusId })
       .from(invoices)
-      .innerJoin(students, eq(invoices.studentId, students.id))
-      .where(eq(invoices.organizationId, ctx.organizationId))
-      .orderBy(desc(invoices.createdAt))
-      .limit(400);
-
-    const matched = rows.find((r) => {
-      if (!canUserPayInvoice(ctx, r.student.id, r.invoice.campusId)) return false;
-      const consumerId = deriveOneBillConsumerId(r.invoice.invoiceNumber, r.invoice.id);
-      if (digitsOnly && consumerId === digitsOnly) return true;
-      if (r.invoice.invoiceNumber.toLowerCase() === rawQuery.toLowerCase()) return true;
-      return false;
-    });
+      .where(eq(invoices.organizationId, ctx.organizationId));
+    const key = keys.find(
+      (k) =>
+        canUserPayInvoice(ctx, k.studentId, k.campusId) &&
+        (k.invoiceNumber.toLowerCase() === rawQuery.toLowerCase() ||
+          (digitsOnly !== '' && deriveOneBillConsumerId(k.invoiceNumber, k.id) === digitsOnly)),
+    );
+    const [matched] = key
+      ? await db
+          .select({ invoice: invoices, student: students })
+          .from(invoices)
+          .innerJoin(students, eq(invoices.studentId, students.id))
+          .where(eq(invoices.id, key.id))
+      : [];
 
     if (!matched) {
       res.status(404).json({ error: 'No matching fee challan found for this 1-Bill Consumer ID or Challan Number.' });
@@ -1500,7 +1509,7 @@ feesAccountingPayrollRouter.post('/fees/gateway/confirm', async (req: ErpRequest
         })
         .where(eq(invoices.id, invRow.id));
 
-      const receiptNo = `RCPT-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
+      const receiptNo = `RCPT-${todayPK().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
       const extPrefix = session.provider === 'jazzcash' ? 'JC-TID' : session.provider === 'easypaisa' ? 'EP-AUTH' : '1L-STAN';
       const externalTxnRef = `${extPrefix}-${Math.floor(10000000 + Math.random() * 89999999)}`;
 
@@ -1708,7 +1717,7 @@ feesAccountingPayrollRouter.post('/staff', requirePermission('staff.manage'), as
         department: String(b.department || 'Academics'),
         designation: String(b.designation || 'Lecturer'),
         isTeacher: Boolean(b.isTeacher),
-        joiningDate: String(b.joiningDate || new Date().toISOString().slice(0, 10)),
+        joiningDate: String(b.joiningDate || todayPK()),
         basicSalary: Number(b.basicSalary || 50000).toFixed(2),
         allowances: Array.isArray(b.allowances) ? b.allowances : [{ name: 'Medical Allowance', amount: 3500 }],
         deductions: Array.isArray(b.deductions) ? b.deductions : [{ name: 'EOBI Fund', amount: 1500 }],
@@ -1774,7 +1783,7 @@ feesAccountingPayrollRouter.get('/payroll', requirePermission('payroll.view'), a
 feesAccountingPayrollRouter.post('/payroll/runs', requirePermission('payroll.manage'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    const payrollMonth = String(req.body.payrollMonth || `${new Date().toISOString().slice(0, 7)}-01`);
+    const payrollMonth = String(req.body.payrollMonth || `${todayPK().slice(0, 7)}-01`);
 
     const created = await db.transaction(async (tx) => {
       const staffList = await tx
@@ -1868,13 +1877,13 @@ feesAccountingPayrollRouter.post(
           .where(and(eq(payrollRuns.id, req.params.id), eq(payrollRuns.organizationId, ctx.organizationId)))
           .limit(1);
         if (!run) throw new Error('NOT_FOUND');
-        if (run.status === 'disbursed') throw new Error('ALREADY_DISBURSED');
-
+        // Check and change in one statement, so two clicks cannot both pay.
         const [saved] = await tx
           .update(payrollRuns)
           .set({ status: 'disbursed', accountId, approvedBy: ctx.profileId })
-          .where(eq(payrollRuns.id, run.id))
+          .where(and(eq(payrollRuns.id, run.id), ne(payrollRuns.status, 'disbursed')))
           .returning();
+        if (!saved) throw new Error('ALREADY_DISBURSED');
 
         await tx.execute(
           sql`UPDATE accounts SET current_balance = current_balance - ${run.totalNet}::numeric WHERE id = ${accountId} AND organization_id = ${ctx.organizationId}`,
@@ -2040,7 +2049,7 @@ feesAccountingPayrollRouter.post(
           title: String(b.title).trim(),
           description: b.description ? String(b.description).trim() : null,
           amount: amountNum.toFixed(2),
-          expenseDate: String(b.expenseDate || new Date().toISOString().slice(0, 10)),
+          expenseDate: String(b.expenseDate || todayPK()),
           status: 'pending',
           createdBy: ctx.profileId,
         })
@@ -2077,8 +2086,10 @@ feesAccountingPayrollRouter.patch(
               eq(expenses.campusId, ctx.activeCampusId),
             ),
           )
-          .limit(1);
+          .limit(1)
+          .for('update');
         if (!exp) throw new Error('NOT_FOUND');
+        if (exp.status === 'paid') throw new Error('ALREADY_PAID');
 
         const chosenAccountId = accountId || exp.accountId;
         const [saved] = await tx
@@ -2122,6 +2133,10 @@ feesAccountingPayrollRouter.patch(
     } catch (err: any) {
       if (err?.message === 'NOT_FOUND') {
         res.status(404).json({ error: 'Expense voucher not found in active campus.' });
+        return;
+      }
+      if (err?.message === 'ALREADY_PAID') {
+        res.status(409).json({ error: 'This expense is already paid.' });
         return;
       }
       if (err?.message === 'ACCOUNT_NOT_FOUND') {
@@ -2184,7 +2199,7 @@ function parseVoucherMeta(exp: any, accountTypeMap: Record<string, string>) {
     descText.startsWith('[PETTY CASH]');
 
   const voucherType: 'petty_cash' | 'operational' = isPettyCash ? 'petty_cash' : 'operational';
-  const year = String(exp.expenseDate || new Date().toISOString().slice(0, 10)).slice(0, 4);
+  const year = String(exp.expenseDate || todayPK()).slice(0, 4);
   const voucherNumber = `${voucherType === 'petty_cash' ? 'PCV' : 'OPV'}-${year}-${String(exp.id).slice(0, 6).toUpperCase()}`;
 
   // Extract optional structured tokens if saved via petty-cash voucher endpoint
@@ -2294,7 +2309,7 @@ feesAccountingPayrollRouter.get(
         .orderBy(desc(financialTransactions.txnDate))
         .limit(40);
 
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = todayPK();
       const monthPrefix = todayIso.slice(0, 7);
 
       const pendingVouchers = enrichedVouchers.filter((v) => v.status === 'pending');
@@ -2346,7 +2361,7 @@ feesAccountingPayrollRouter.post(
       const title = String(b.title || '').trim();
       const category = String(b.category || 'Campus Operations').trim();
       const amountNum = Number(b.amount);
-      const expenseDate = String(b.expenseDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const expenseDate = String(b.expenseDate || todayPK()).slice(0, 10);
       const payeeName = String(b.payeeName || '').trim();
       const receiptRef = String(b.receiptRef || '').trim();
       const notes = String(b.description || '').trim();
@@ -2623,7 +2638,7 @@ feesAccountingPayrollRouter.post(
       }
 
       const pettyCashAcc = await ensureCampusPettyCashAccount(ctx.organizationId, ctx.activeCampusId);
-      const replRef = `PCR-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`;
+      const replRef = `PCR-${todayPK().replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`;
       const cleanRemarks = String(remarks || 'Campus petty cash imprest top-up').trim();
 
       const updatedBalance = await db.transaction(async (tx) => {
@@ -2727,7 +2742,7 @@ feesAccountingPayrollRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = todayPK();
       const startDate =
         typeof req.query.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.startDate)
           ? req.query.startDate
