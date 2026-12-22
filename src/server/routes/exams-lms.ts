@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -1135,12 +1135,29 @@ examsLmsRouter.post('/lms/assignments', requirePermission('lms.manage'), async (
   }
 });
 
+// Homework and quizzes are only ever submitted as oneself; no staff screen submits for a student.
+function submittingStudentId(req: ErpRequest, res: Response, action: string): string | null {
+  const own = req.ctx!.linkedStudentId;
+  if (req.body.studentId && req.body.studentId !== own) {
+    res.status(403).json({ error: `Forbidden: You can only ${action} as yourself.` });
+    return null;
+  }
+  if (!own) res.status(400).json({ error: `Student identity required to ${action}.` });
+  return own;
+}
+
 examsLmsRouter.post('/lms/assignments/:id/submit', async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    const studentId = req.body.studentId || ctx.linkedStudentId;
-    if (!studentId) {
-      res.status(400).json({ error: 'Student identity required to submit assignment.' });
+    const studentId = submittingStudentId(req, res, 'submit assignment');
+    if (!studentId) return;
+    const [assignment] = await db
+      .select({ id: assignments.id })
+      .from(assignments)
+      .where(and(eq(assignments.id, req.params.id), eq(assignments.organizationId, ctx.organizationId)))
+      .limit(1);
+    if (!assignment) {
+      res.status(404).json({ error: 'Assignment not found.' });
       return;
     }
     const [sub] = await db
@@ -1405,11 +1422,8 @@ examsLmsRouter.post('/lms/quizzes', requirePermission('lms.manage'), async (req:
 examsLmsRouter.post('/lms/quizzes/:id/attempt', async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    const studentId = req.body.studentId || ctx.linkedStudentId;
-    if (!studentId) {
-      res.status(400).json({ error: 'Student identity required to attempt quiz.' });
-      return;
-    }
+    const studentId = submittingStudentId(req, res, 'attempt quiz');
+    if (!studentId) return;
     const [quiz] = await db
       .select()
       .from(quizzes)
