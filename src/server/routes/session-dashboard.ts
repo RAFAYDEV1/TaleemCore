@@ -25,9 +25,9 @@ import {
   notifications,
   studentEnrollments,
 } from '../../db/schema.ts';
+import { loadNotifications } from '../notifications.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
-import { visibleToUser } from '../notifications.ts';
 
 export const sessionDashboardRouter = Router();
 
@@ -43,7 +43,7 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       db.select().from(sections).where(eq(sections.organizationId, oid)).orderBy(asc(sections.name)),
       db.select().from(subjects).where(eq(subjects.organizationId, oid)).orderBy(asc(subjects.name)),
       db.select().from(roles).where(eq(roles.organizationId, oid)),
-      db.select().from(notifications).where(eq(notifications.organizationId, oid)).orderBy(desc(notifications.createdAt)).limit(60),
+      loadNotifications(ctx, 12),
     ]);
 
     const visibleCampuses = ctx.orgWideAccess
@@ -66,13 +66,15 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
         linkedStudentIds: ctx.linkedStudentIds,
       },
       organization: org,
+      // Raise to force old mobile builds to update after a breaking API change.
+      minAppVersion: process.env.MIN_APP_VERSION || null,
       campuses: visibleCampuses,
       academicYears: years,
       classes: orgClasses,
       sections: orgSections,
       subjects: orgSubjects,
       roles: orgRoles,
-      notifications: (await visibleToUser(ctx, recentNotifs)).slice(0, 12),
+      notifications: recentNotifs,
     });
   } catch (err) {
     console.error('Bootstrap error:', err);

@@ -38,12 +38,12 @@ import {
   guardians,
   studentGuardians,
 } from '../../db/schema.ts';
+import { loadNotifications, markNotificationsRead } from '../notifications.ts';
 import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { dispatchSmsNotification, getSmsGatewayStatus, normalizePhoneE164 } from '../sms.ts';
 import { deriveOneBillConsumerId, resolveGatewayFlags } from '../paymentGateways.ts';
 import { todayPK } from '../../lib/today.ts';
-import { visibleToUser } from '../notifications.ts';
 
 export const operationsPortalsSettingsRouter = Router();
 
@@ -649,14 +649,7 @@ operationsPortalsSettingsRouter.get(
         .where(eq(announcements.organizationId, ctx.organizationId))
         .orderBy(desc(announcements.publishedAt));
 
-      const notifs = await db
-        .select()
-        .from(notifications)
-        .where(eq(notifications.organizationId, ctx.organizationId))
-        .orderBy(desc(notifications.createdAt))
-        .limit(50);
-
-      res.json({ announcements: ann, notifications: await visibleToUser(ctx, notifs) });
+      res.json({ announcements: ann, notifications: await loadNotifications(ctx, 50) });
     } catch (err) {
       console.error('Communications fetch error:', err);
       res.status(500).json({ error: 'Unable to load announcements & notifications.' });
@@ -705,10 +698,7 @@ operationsPortalsSettingsRouter.post(
 operationsPortalsSettingsRouter.patch('/communications/notifications/:id/read', async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    await db
-      .update(notifications)
-      .set({ isRead: true })
-      .where(and(eq(notifications.id, req.params.id), eq(notifications.organizationId, ctx.organizationId)));
+    await markNotificationsRead(ctx, req.params.id);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Unable to mark notification read.' });

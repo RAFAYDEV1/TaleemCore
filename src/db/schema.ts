@@ -1059,8 +1059,27 @@ export const notifications = pgTable('notifications', {
   eventCode: text('event_code').notNull(),
   title: text('title').notNull(),
   message: text('message').notNull(),
-  isRead: boolean('is_read').notNull().default(false),
+  isRead: boolean('is_read').notNull().default(false), // legacy org-wide flag; per-user state is in notification_reads
+  pushedAt: timestamp('pushed_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const notificationReads = pgTable(
+  'notification_reads',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    notificationId: uuid('notification_id').notNull().references(() => notifications.id, { onDelete: 'cascade' }),
+    profileId: uuid('profile_id').notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('notification_reads_uq').on(t.notificationId, t.profileId)],
+);
+
+export const deviceTokens = pgTable('device_tokens', {
+  token: text('token').primaryKey(),
+  profileId: uuid('profile_id').notNull(),
+  platform: text('platform').notNull(), // ios | android
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const auditLogs = pgTable(
