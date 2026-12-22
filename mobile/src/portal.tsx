@@ -13,6 +13,16 @@ export function usePortal() {
   return { query, data: query.data, student: student?.student ? student : undefined };
 }
 
+export function useInbox(category = 'all') {
+  const { uid } = useSession();
+  return useQuery({ queryKey: [uid, 'inbox', category], queryFn: () => api(`/mobile/notifications?category=${category}`) });
+}
+
+/** What every tab header shows: who is signed in. Tapping it opens the profile. */
+export function useHeader() {
+  return { person: useSession().bootstrap.user.fullName as string };
+}
+
 export function ChildSwitcher() {
   const { uid, role, campusId, childId, setChildId } = useSession();
   // The default feed lists the children, and stays cached when another child's feed fails to load.

@@ -8,7 +8,7 @@ import { auth } from './firebase';
 import { registerForPush } from './push';
 import { queryClient } from './query';
 import { can, roleGroup, versionLessThan } from './rules';
-import { Button, Loading, Message } from './ui';
+import { Button, Message, Splash } from './ui';
 import SignIn from './SignIn';
 
 type Session = {
@@ -28,7 +28,7 @@ export const useSession = () => useContext(Context)!;
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   useEffect(() => onAuthStateChanged(auth, setUser), []);
-  if (user === undefined) return <Loading full />;
+  if (user === undefined) return <Splash />;
   return user ? <SignedIn key={user.uid} uid={user.uid}>{children}</SignedIn> : <SignIn />;
 }
 
@@ -59,7 +59,7 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
 
   const signOutButton = <Button title="Sign out" kind="plain" onPress={signOut} />;
   if (!boot.data) {
-    if (!boot.error) return <Loading full />;
+    if (!boot.error) return <Splash />;
     return (
       <Message title="Couldn't load your account" text={boot.error.message}>
         <Button title="Try again" onPress={() => boot.refetch()} />

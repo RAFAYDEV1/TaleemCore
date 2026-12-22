@@ -1,31 +1,29 @@
-import { Ionicons } from '@expo/vector-icons';
-import { Tabs } from 'expo-router';
+import { TopTabs } from 'expo-router/js-top-tabs';
+import { useInbox } from '../../src/portal';
 import { useSession } from '../../src/session';
-import { colors, IconName } from '../../src/ui';
+import { TabBar, TabItem } from '../../src/TabBar';
 
 export default function TabsLayout() {
   const { role } = useSession();
+  const unread: number | undefined = useInbox().data?.unreadCount;
   const family = role === 'student' || role === 'parent';
-  // One tab set for everyone; screens the role has no use for are hidden.
-  const tab = (name: string, title: string, icon: string, visible = true) => (
-    <Tabs.Screen
-      name={name}
-      options={{
-        title,
-        href: visible ? undefined : null,
-        tabBarIcon: ({ focused, color }) => <Ionicons name={(focused ? icon : `${icon}-outline`) as IconName} size={22} color={color as string} />,
-      }}
-    />
-  );
+  // One tab set for everyone; screens the role has no use for are blocked, so swiping skips them.
+  const tabs: (TabItem & { visible: boolean })[] = [
+    { name: 'index', title: 'Home', icon: 'home', visible: true },
+    { name: 'attendance', title: 'Attendance', icon: 'calendar', visible: family },
+    { name: 'fees', title: 'Fees', icon: 'wallet', visible: family },
+    { name: 'academics', title: 'Academics', icon: 'book', visible: family },
+    { name: 'classes', title: 'Classes', icon: 'checkmark-circle', visible: role === 'teacher' },
+    { name: 'approvals', title: 'Approvals', icon: 'document-text', visible: role === 'admin' },
+    { name: 'inbox', title: 'Notices', icon: 'notifications', badge: unread, visible: true },
+  ];
   return (
-    <Tabs screenOptions={{ headerShown: false, tabBarActiveTintColor: colors.primary, tabBarInactiveTintColor: colors.muted, tabBarStyle: { backgroundColor: colors.card, borderTopColor: colors.border } }}>
-      {tab('index', 'Home', 'home')}
-      {tab('attendance', 'Attendance', 'calendar', family)}
-      {tab('fees', 'Fees', 'wallet', family)}
-      {tab('academics', 'Academics', 'book', family)}
-      {tab('classes', 'Classes', 'checkmark-circle', role === 'teacher')}
-      {tab('approvals', 'Approvals', 'document-text', role === 'admin')}
-      {tab('inbox', 'Inbox', 'notifications')}
-    </Tabs>
+    <TopTabs tabBarPosition="bottom" screenOptions={{ lazy: true, lazyPreloadDistance: 1 }} tabBar={(props) => <TabBar {...props} items={tabs.filter((t) => t.visible)} />}>
+      {tabs.map((t) => (
+        <TopTabs.Protected key={t.name} guard={t.visible}>
+          <TopTabs.Screen name={t.name} options={{ title: t.title }} />
+        </TopTabs.Protected>
+      ))}
+    </TopTabs>
   );
 }

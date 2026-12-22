@@ -1,18 +1,20 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
-import { api, signOut } from '../../src/client';
+import { api } from '../../src/client';
 import { todayPeriods } from '../../src/format';
-import { ChildSwitcher, usePortal } from '../../src/portal';
+import { ChildSwitcher, useHeader, usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
-import { Avatar, Badge, Button, Card, colors, Empty, Loading, Notice, pkr, Ring, Screen, Stat, styles } from '../../src/ui';
+import { Avatar, Badge, Button, Card, colors, Empty, Loading, Notice, pkr, Ring, Screen, Stat, styles, Text } from '../../src/ui';
 
 export default function Home() {
   const { role, bootstrap, campusId, setCampusId } = useSession();
   const { query, data, student } = usePortal();
+  const header = useHeader();
   const [error, setError] = useState('');
+  const family = role === 'student' || role === 'parent';
 
   async function switchCampus(id: string) {
     setError('');
@@ -26,10 +28,10 @@ export default function Home() {
   }
 
   return (
-    <Screen query={query} title={`Hello, ${bootstrap.user.fullName.split(' ')[0]}`} subtitle={bootstrap.organization?.name}>
-      {query.isLoading ? <Loading /> : null}
+    <Screen {...header} query={query} image={bootstrap.organization?.logoUrl} title={`Hello, ${bootstrap.user.fullName.split(' ')[0]}`} subtitle={bootstrap.organization?.name}>
       <ChildSwitcher />
-      {student ? <Family student={student} /> : data && (role === 'student' || role === 'parent') ? <Empty icon="person-outline" text="No student is linked to this account yet." /> : null}
+      {query.isLoading ? <Loading /> : null}
+      {student ? <Family student={student} /> : data && family ? <Empty icon="person-outline" title="No student yet" text="No student is linked to this account." /> : null}
       {role === 'teacher' && data ? <Teacher data={data} /> : null}
 
       {role === 'admin' && data?.kpis ? (
@@ -60,7 +62,6 @@ export default function Home() {
       ) : null}
 
       {error ? <Notice tone="danger" text={error} /> : null}
-      <Button title="Sign out" kind="plain" icon="log-out-outline" onPress={signOut} />
     </Screen>
   );
 }
