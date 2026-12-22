@@ -12,6 +12,8 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
   const [users, setUsers] = useState<any[] | null>(null);
   const [records, setRecords] = useState<Record<string, { id: string; name: string; profileIds: string[] }[]>>({ parent: [], student: [], staff: [] });
   const [form, setForm, resetForm] = useFormState({ fullName: '', email: '', roleCode: 'teacher', campusIds: [] as string[] });
+  // Shown once: the password is not stored anywhere we can read it back.
+  const [added, setAdded] = useState<{ email: string; password: string } | null>(null);
   const assignable = roles.filter((r) => r.code !== 'super_admin');
 
   const load = useCallback(async () => {
@@ -69,8 +71,11 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
   const invite = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/api/settings/users', { method: 'POST', body: JSON.stringify(form) });
-      notify('User added. Now link their school record in the list below.');
+      const res = await apiFetch('/api/settings/users', { method: 'POST', body: JSON.stringify(form) });
+      setAdded(res.temporaryPassword ? { email: form.email.trim().toLowerCase(), password: res.temporaryPassword } : null);
+      if (res.loginError) notify('User added, but no temporary password could be made. Ask them to use "Create Account".', 'error');
+      else if (res.temporaryPassword) notify('User added. Give them the temporary password shown.');
+      else notify('User added. They sign in with their own password, Google, or "Create Account".');
       resetForm();
       await load();
     } catch (err: any) {
@@ -101,6 +106,18 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
         </div>
         <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer">Add user</button>
       </form>
+
+      {added && (
+        <div role="status" className="bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-2">
+          <p className="font-semibold text-slate-900">Temporary password. Copy it now, it will not be shown again.</p>
+          <p className="font-mono break-all">{added.email} / {added.password}</p>
+          <p className="text-slate-600">At their first sign in they verify their email, then choose a new password.</p>
+          <div className="flex gap-3">
+            <button type="button" onClick={() => navigator.clipboard.writeText(`Sign in at ${window.location.origin}\nEmail: ${added.email}\nTemporary password: ${added.password}`).then(() => notify('Copied.'), () => notify('Could not copy. Select the text instead.', 'error'))} className="text-indigo-800 font-medium cursor-pointer">Copy invitation</button>
+            <button type="button" onClick={() => setAdded(null)} className="text-slate-500 cursor-pointer">Dismiss</button>
+          </div>
+        </div>
+      )}
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
         <table className="w-full text-left">

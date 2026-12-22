@@ -41,6 +41,7 @@ export interface BootstrapData {
     linkedEmployeeId: string | null;
     linkedStudentId: string | null;
     linkedStudentIds: string[];
+    mustChangePassword?: boolean;
   };
   organization: any;
   campuses: any[];

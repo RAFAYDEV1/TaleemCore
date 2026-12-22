@@ -4,6 +4,7 @@ import { AppShell, AuthScreen } from './components/AppShell';
 import { isDemoGuest } from './lib/firebase';
 import { VerifyEmailDialog } from './components/VerifyEmailDialog';
 import { SchoolSetup } from './components/SchoolSetup';
+import { ChangePasswordDialog } from './components/ChangePasswordDialog';
 import { ToastContainer } from './components/UiPrimitives';
 const DashboardModule = lazy(() => import('./modules/DashboardModule').then((m) => ({ default: m.DashboardModule })));
 const AdmissionsModule = lazy(() => import('./modules/AdmissionsModule').then((m) => ({ default: m.AdmissionsModule })));
@@ -80,6 +81,10 @@ const ErpWorkspace: React.FC = () => {
         </div>
       </div>
     );
+  }
+
+  if (bootstrap?.user.mustChangePassword) {
+    return <ChangePasswordDialog onDone={refreshBootstrap} />;
   }
 
   const renderActiveModule = () => {

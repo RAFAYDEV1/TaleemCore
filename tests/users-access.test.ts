@@ -8,6 +8,9 @@ import { eq } from 'drizzle-orm';
 import { db, pool } from '../src/db/index.ts';
 import { organizations, campuses, profiles, userRoles } from '../src/db/schema.ts';
 import { usersAccessRouter } from '../src/server/routes/users-access.ts';
+import { setIdentityFetch } from '../src/server/tempPassword.ts';
+
+setIdentityFetch(async () => new Response('{}'));
 
 after(() => pool.end());
 
@@ -32,7 +35,9 @@ test('invite, duplicate, role change, self-protection', async (t) => {
   try {
     let r = await call('POST', '/settings/users', { email, fullName: 'T User', roleCode: 'teacher', campusIds: [campus.id] });
     assert.equal(r.status, 201);
-    const { id } = await r.json();
+    const { id, temporaryPassword } = await r.json();
+    assert.match(temporaryPassword, /^Tc-/);
+    assert.equal((await db.select().from(profiles).where(eq(profiles.id, id)))[0].mustChangePassword, true);
     assert.equal((await call('POST', '/settings/users', { email, fullName: 'T', roleCode: 'teacher', campusIds: [campus.id] })).status, 409);
     assert.equal((await call('POST', '/settings/users', { email: 'x@y.com', fullName: 'T', roleCode: 'super_admin', campusIds: [campus.id] })).status, 400);
     assert.equal((await call('POST', '/settings/users', { email: 'z@y.com', fullName: 'T', roleCode: 'teacher', campusIds: [] })).status, 400);
