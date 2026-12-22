@@ -8,7 +8,7 @@ import { db, pool } from '../src/db/index.ts';
 import {
   organizations, campuses, profiles, invoices, payments, accounts, financialTransactions, notifications,
 } from '../src/db/schema.ts';
-import { resolveUserContext, hasPermission, DEFAULT_ROLE_DEFINITIONS } from '../src/server/rbac.ts';
+import { resolveUserContext, resolveDemoGuest, hasPermission, DEFAULT_ROLE_DEFINITIONS } from '../src/server/rbac.ts';
 import { feesAccountingPayrollRouter } from '../src/server/routes/fees-accounting-payroll.ts';
 
 const [demoOrg] = await db.select().from(organizations).where(eq(organizations.isDemo, true)).limit(1);
@@ -29,7 +29,6 @@ function run(user: any, headers: Record<string, string> = {}) {
 }
 
 test('user with no invite gets 403 and no profile is created', { skip }, async () => {
-  delete process.env.ALLOW_DEMO_SIGNUP;
   const email = `stranger-${Date.now()}@example.com`;
   const r = await run({ uid: `uid-${Date.now()}`, email, email_verified: true });
   assert.equal(r.status, 403);
@@ -58,6 +57,24 @@ test('campus admin cannot read another campus', { skip }, async () => {
   } finally {
     await db.delete(profiles).where(eq(profiles.email, email));
   }
+});
+
+test('demo guest can only read, and never sees people lists', { skip }, async () => {
+  const guest = (method: string, path: string) =>
+    new Promise<{ status: number; req: any }>((resolve) => {
+      const req: any = { method, path, headers: {}, query: {} };
+      const res: any = { status(c: number) { this.code = c; return this; }, json() { resolve({ status: this.code, req }); } };
+      resolveDemoGuest(req, res, () => resolve({ status: 200, req }));
+    });
+  assert.equal((await guest('POST', '/students')).status, 403);
+  for (const p of ['/settings', '/Settings/users', '/governance/audit-logs', '/mobile/admin']) {
+    assert.equal((await guest('GET', p)).status, 403, p);
+  }
+  const ok = await guest('GET', '/session/bootstrap');
+  assert.equal(ok.status, 200);
+  assert.equal(ok.req.ctx.organizationId, demoOrg.id);
+  assert.equal(hasPermission(ok.req.ctx.permissions, 'fees.manage'), false);
+  assert.equal(hasPermission(ok.req.ctx.permissions, 'settings.view'), false);
 });
 
 test('role checks: teacher cannot touch payroll or settings, parent only sees portal', () => {

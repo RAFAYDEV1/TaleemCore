@@ -4,7 +4,6 @@ import { db } from '../../db/index.ts';
 import { organizations, campuses, academicYears, profiles, roles, userRoles, accounts } from '../../db/schema.ts';
 import type { AuthRequest } from '../../middleware/auth.ts';
 import { DEFAULT_ROLE_DEFINITIONS, clearContextCache } from '../rbac.ts';
-import { ensureDemoSchoolSeeded } from '../seed.ts';
 import { writeAuditLog } from '../audit.ts';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -32,23 +31,6 @@ async function claimableProfileId(tx: Tx, uid: string, email: string, fullName: 
   return found.id;
 }
 
-async function joinDemo(uid: string, email: string, fullName: string): Promise<void> {
-  if (process.env.ALLOW_DEMO_SIGNUP !== 'true') throw new Refused(403, 'The demo school is not open for signup.');
-  const demoOrgId = await ensureDemoSchoolSeeded();
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${email}))`);
-    const profileId = await claimableProfileId(tx, uid, email, fullName);
-    const [role] = await tx.select().from(roles).where(sql`${roles.organizationId} = ${demoOrgId} and ${roles.code} = 'school_admin'`).limit(1);
-    const demoCampusIds = (await tx.select({ id: campuses.id }).from(campuses).where(eq(campuses.organizationId, demoOrgId)).orderBy(campuses.createdAt)).map((c) => c.id);
-    await tx
-      .update(profiles)
-      .set({ organizationId: demoOrgId, firebaseUid: uid, activeDemoRole: 'school_admin', activeCampusId: demoCampusIds[0] ?? null, campusAccessIds: demoCampusIds })
-      .where(eq(profiles.id, profileId));
-    await tx.delete(userRoles).where(eq(userRoles.userId, profileId));
-    if (role) await tx.insert(userRoles).values({ userId: profileId, roleId: role.id, organizationId: demoOrgId });
-  });
-}
-
 /** POST /api/session/onboard: runs before resolveUserContext, because a new user has no school yet. */
 export async function onboard(req: AuthRequest, res: Response): Promise<void> {
   try {
@@ -58,13 +40,6 @@ export async function onboard(req: AuthRequest, res: Response): Promise<void> {
     const text = (v: unknown, fallback = '') => String(v || fallback).trim().slice(0, 120);
     const fullName = text(req.body?.fullName);
     const phone = text(req.body?.phone) || null;
-
-    if (req.body?.mode === 'demo') {
-      await joinDemo(user.uid, email, fullName || user.name || email.split('@')[0]);
-      clearContextCache();
-      res.json({ ok: true });
-      return;
-    }
 
     const schoolName = text(req.body?.schoolName);
     const campusName = text(req.body?.campusName, 'Main Campus');

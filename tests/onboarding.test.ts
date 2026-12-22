@@ -13,7 +13,6 @@ import { sessionDashboardRouter } from '../src/server/routes/session-dashboard.t
 after(() => pool.end());
 
 test('new user creates a school, is its admin, and cannot create a second', async () => {
-  process.env.ALLOW_DEMO_SIGNUP = 'false';
   const stamp = Date.now();
   const user = { uid: `own-${stamp}`, email: `own-${stamp}@example.com`, email_verified: true };
   const app = express();
@@ -28,7 +27,7 @@ test('new user creates a school, is its admin, and cannot create a second', asyn
   const base = `http://127.0.0.1:${(srv.address() as any).port}`;
   const post = (body: object, headers = {}) =>
     fetch(`${base}/session/onboard`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  const school = { mode: 'new_school', schoolName: `Test School ${stamp}` };
+  const school = { schoolName: `Test School ${stamp}` };
   let orgId: string | undefined;
   try {
     const before = await fetch(`${base}/session/bootstrap`);
@@ -36,8 +35,7 @@ test('new user creates a school, is its admin, and cannot create a second', asyn
     assert.match((await before.json()).error, /no school is linked/i);
 
     assert.equal((await post(school, { 'x-unverified': '1' })).status, 403);
-    assert.equal((await post({ mode: 'demo' })).status, 403);
-    assert.equal((await post({ mode: 'new_school', schoolName: 'ab' })).status, 400);
+    assert.equal((await post({ schoolName: 'ab' })).status, 400);
 
     const both = await Promise.all([post(school), post(school)]);
     assert.deepEqual(both.map((r) => r.status).sort(), [201, 409]);

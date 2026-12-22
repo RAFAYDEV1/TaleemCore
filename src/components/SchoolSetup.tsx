@@ -1,17 +1,17 @@
 import React, { useState } from 'react';
 import { authFetch, logOut } from '../lib/firebase';
 
-/** Shown to a verified user with no school yet, and to demo users who want their own. */
+/** Dialog for a verified user with no school yet, and for demo accounts that want their own. */
 export const SchoolSetup: React.FC<{ onCancel?: () => void }> = ({ onCancel }) => {
   const [form, setForm] = useState({ schoolName: '', campusName: 'Main Campus', city: 'Lahore', phone: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const submit = async (mode: 'new_school' | 'demo') => {
+  const submit = async () => {
     setBusy(true);
     setError('');
     try {
-      const res = await authFetch('/api/session/onboard', { method: 'POST', body: JSON.stringify({ mode, ...form }) });
+      const res = await authFetch('/api/session/onboard', { method: 'POST', body: JSON.stringify(form) });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Setup failed.');
       window.location.reload(); // campus and year ids from the old school must not survive
     } catch (e: any) {
@@ -35,13 +35,13 @@ export const SchoolSetup: React.FC<{ onCancel?: () => void }> = ({ onCancel }) =
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+    <div role="dialog" aria-modal="true" aria-label="Create your school" className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 flex items-center justify-center p-4">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          submit('new_school');
+          submit();
         }}
-        className="w-full max-w-md bg-white border border-slate-200 rounded-lg p-6 space-y-3"
+        className="w-full max-w-md bg-white border border-slate-200 rounded-lg p-6 shadow-xl space-y-3"
       >
         <h2 className="text-base font-semibold text-slate-900">Create your school</h2>
         <p className="text-xs text-slate-600">You will be its admin. It starts empty and only people you invite can see it.</p>
@@ -53,18 +53,9 @@ export const SchoolSetup: React.FC<{ onCancel?: () => void }> = ({ onCancel }) =
         <button disabled={busy} className="w-full py-2.5 bg-indigo-800 disabled:opacity-60 text-white text-sm font-semibold rounded-md cursor-pointer">
           {busy ? 'Setting up...' : 'Create school'}
         </button>
-        <div className="flex justify-between text-xs">
-          {onCancel ? (
-            <button type="button" onClick={onCancel} className="text-slate-500 cursor-pointer">Back</button>
-          ) : (
-            <>
-              <button type="button" disabled={busy} onClick={() => submit('demo')} className="text-indigo-800 cursor-pointer">
-                Explore the demo school instead
-              </button>
-              <button type="button" onClick={() => logOut()} className="text-slate-500 cursor-pointer">Sign out</button>
-            </>
-          )}
-        </div>
+        <button type="button" onClick={() => (onCancel ? onCancel() : logOut())} className="text-xs text-slate-500 cursor-pointer">
+          {onCancel ? 'Not now' : 'Sign out'}
+        </button>
       </form>
     </div>
   );

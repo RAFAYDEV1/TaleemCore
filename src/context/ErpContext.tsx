@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, authFetch } from '../lib/firebase';
+import { auth, authFetch, isDemoGuest } from '../lib/firebase';
 
 export type ModuleId =
   | 'dashboard'
@@ -132,7 +132,7 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const loadBootstrap = useCallback(async () => {
-    if (!auth.currentUser) return;
+    if (!auth.currentUser && !isDemoGuest()) return;
     setLoading(true);
     setError(null);
     try {
@@ -183,10 +183,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
-    if (firebaseUser) {
+    if (authReady && (firebaseUser || isDemoGuest())) {
       loadBootstrap();
     }
-  }, [firebaseUser]);
+  }, [authReady, firebaseUser]);
 
   const switchCampus = useCallback(
     async (campusId: string) => {

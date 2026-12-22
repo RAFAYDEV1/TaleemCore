@@ -8,6 +8,7 @@ import {
   updateProfile,
   sendPasswordResetEmail,
   sendEmailVerification,
+  type User,
   signOut,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -18,19 +19,29 @@ export const googleAuthProvider = new GoogleAuthProvider();
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
 
+// The return link puts a "Continue" button on Firebase's "email verified" page.
+async function sendVerification(user: User) {
+  try {
+    await sendEmailVerification(user, { url: window.location.origin });
+  } catch (e: any) {
+    if (e?.code !== 'auth/unauthorized-continue-uri') throw e;
+    await sendEmailVerification(user); // domain not in Firebase's authorized list: send without it
+  }
+}
+
 export async function signUpWithEmail(fullName: string, email: string, password: string) {
   const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
   if (fullName.trim()) {
     await updateProfile(credential.user, { displayName: fullName.trim() });
   }
   // The API refuses unverified emails, so send the verification mail right away.
-  await sendEmailVerification(credential.user).catch(() => {});
+  await sendVerification(credential.user).catch(() => {});
   return credential;
 }
 
 export async function resendVerificationEmail() {
   if (!auth.currentUser) throw new Error('Not signed in.');
-  await sendEmailVerification(auth.currentUser);
+  await sendVerification(auth.currentUser);
 }
 
 // Pulls the latest verified flag from Firebase and forces a fresh token that carries it.
@@ -50,11 +61,32 @@ export async function resetPassword(email: string) {
   return sendPasswordResetEmail(auth, email.trim());
 }
 
-export const logOut = () => signOut(auth);
+// Public read-only demo: a flag for this browser tab, no account involved.
+const DEMO_KEY = 'demoGuest';
+export const isDemoGuest = () => sessionStorage.getItem(DEMO_KEY) === '1';
+export function enterDemo() {
+  sessionStorage.setItem(DEMO_KEY, '1');
+  window.location.reload();
+}
+
+export async function logOut() {
+  if (isDemoGuest()) {
+    sessionStorage.removeItem(DEMO_KEY);
+    window.location.reload();
+    return;
+  }
+  await signOut(auth);
+}
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
+  if (!user && isDemoGuest()) {
+    const guestHeaders = new Headers(init.headers);
+    guestHeaders.set('x-demo-guest', '1');
+    if (typeof init.body === 'string') guestHeaders.set('Content-Type', 'application/json');
+    return fetch(input, { ...init, headers: guestHeaders });
+  }
   if (!user) {
     throw new Error('User must be signed in.');
   }

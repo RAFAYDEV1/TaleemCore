@@ -4,7 +4,7 @@ import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import crypto from 'node:crypto';
 import { requireAuth } from '../middleware/auth.ts';
-import { resolveUserContext } from './rbac.ts';
+import { resolveUserContext, resolveDemoGuest } from './rbac.ts';
 import { sessionDashboardRouter } from './routes/session-dashboard.ts';
 import { admissionsStudentsRouter } from './routes/admissions-students.ts';
 import { academicsAttendanceTimetableRouter } from './routes/academics-attendance-timetable.ts';
@@ -41,8 +41,11 @@ export function createApp() {
 
   // Protected ERP API Router
   const api = express.Router();
-  api.use(requireAuth);
-  api.use(resolveUserContext);
+  api.use((req, res, next) =>
+    !req.headers.authorization && req.headers['x-demo-guest']
+      ? resolveDemoGuest(req, res, next)
+      : requireAuth(req, res, () => resolveUserContext(req, res, next)),
+  );
 
   api.use(sessionDashboardRouter);
   api.use(admissionsStudentsRouter);

@@ -35,7 +35,7 @@ import {
   Receipt,
 } from 'lucide-react';
 import { useErp, type ModuleId } from '../context/ErpContext';
-import { signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword, logOut } from '../lib/firebase';
+import { signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword, logOut, enterDemo, isDemoGuest } from '../lib/firebase';
 import { ROLE_LABELS } from '../lib/formatters';
 
 interface NavItem {
@@ -393,9 +393,14 @@ export const AuthScreen: React.FC = () => {
           {signingIn ? 'Verifying Credentials...' : 'Continue with Google'}
         </button>
 
-        <p className="mt-4 text-[11px] text-slate-500 text-center leading-relaxed">
-          Inside the demo school, you can switch across all 11 institutional roles (Principal, Accountant, Teacher, HR Manager, Parent, Student) with live PostgreSQL data.
-        </p>
+        <button
+          type="button"
+          onClick={enterDemo}
+          className="mt-2.5 w-full py-2.5 border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-sm font-semibold rounded-md cursor-pointer"
+        >
+          View Demo School
+        </button>
+        <p className="mt-2 text-[11px] text-slate-500 text-center">No account needed. Sample data, read-only.</p>
       </div>
     </div>
   );
@@ -423,7 +428,7 @@ export const AppShell: React.FC<{ children: React.ReactNode; onCreateSchool: () 
 
   if (!bootstrap) return null;
 
-  const visibleNav = NAV_ITEMS.filter((item) =>
+  const visibleNav = NAV_ITEMS.filter((item) => !(isDemoGuest() && item.group === 'Portals')).filter((item) =>
     item.anyPermissions ? item.anyPermissions.some((p) => can(p)) : can(item.permission),
   );
   const unreadCount = (bootstrap.notifications || []).filter((n) => !n.isRead).length;
@@ -584,13 +589,13 @@ export const AppShell: React.FC<{ children: React.ReactNode; onCreateSchool: () 
             </select>
 
             {bootstrap.organization?.isDemo && (
-              <button onClick={onCreateSchool} className="text-xs font-semibold bg-indigo-800 text-white rounded-md px-3 py-1.5 cursor-pointer whitespace-nowrap">
-                Create your school
+              <button onClick={isDemoGuest() ? () => logOut() : onCreateSchool} className="text-xs font-semibold bg-indigo-800 text-white rounded-md px-3 py-1.5 cursor-pointer whitespace-nowrap">
+                {isDemoGuest() ? 'Exit demo' : 'Create your school'}
               </button>
             )}
 
-            {/* Demo Role Switcher (only shown when organization.isDemo === true) */}
-            {bootstrap.organization?.isDemo && (
+            {/* Demo Role Switcher (signed-in demo accounts only; guests are read-only) */}
+            {bootstrap.organization?.isDemo && !isDemoGuest() && (
               <div className="hidden xl:flex items-center gap-1.5 pl-2 border-l border-slate-200">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-800">Demo Role:</span>
                 <select
@@ -656,7 +661,7 @@ export const AppShell: React.FC<{ children: React.ReactNode; onCreateSchool: () 
         </header>
 
         {/* Mobile/Tablet Demo Role Bar */}
-        {bootstrap.organization?.isDemo && (
+        {bootstrap.organization?.isDemo && !isDemoGuest() && (
           <div className="xl:hidden bg-indigo-50/70 border-b border-indigo-200 px-4 py-2 flex items-center justify-between gap-2 no-print">
             <span className="text-xs font-semibold text-indigo-900">Demo Sandbox Role View</span>
             <select

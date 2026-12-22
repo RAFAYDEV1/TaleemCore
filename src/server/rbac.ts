@@ -562,3 +562,56 @@ export const requirePermission = (permission: string) => {
     next();
   };
 };
+
+// Public demo: no account, read-only, and nothing that lists the people who have signed up.
+const GUEST_BLOCKED = /^\/(settings|governance|mobile\/(?!notifications)|lms\/materials\/[^/]+\/download)/i;
+const GUEST_PERMISSIONS = ALL_PERMISSIONS.filter(
+  (p) => p.endsWith('.view') && !['settings.view', 'parent_portal.view', 'student_portal.view'].includes(p),
+);
+
+export const resolveDemoGuest = async (req: ErpRequest, res: Response, next: NextFunction): Promise<void> => {
+  if (req.method !== 'GET') {
+    res.status(403).json({ error: 'The demo is read-only. Create an account to make changes.' });
+    return;
+  }
+  if (GUEST_BLOCKED.test(req.path)) {
+    res.status(403).json({ error: 'Not available in the demo.' });
+    return;
+  }
+  try {
+    const orgId = await ensureDemoSchoolSeeded();
+    const [[org], orgCampuses, years] = await Promise.all([
+      db.select().from(organizations).where(eq(organizations.id, orgId)).limit(1),
+      db.select().from(campuses).where(eq(campuses.organizationId, orgId)).orderBy(asc(campuses.createdAt)),
+      db.select().from(academicYears).where(eq(academicYears.organizationId, orgId)),
+    ]);
+    const campusIds = orgCampuses.map((c) => c.id);
+    const wanted = String(req.headers['x-campus-id'] || req.query.campusId || '');
+    const year = years.find((y) => y.id === req.headers['x-academic-year-id']) ?? years.find((y) => y.isActive) ?? years[0];
+    req.ctx = {
+      profileId: '00000000-0000-0000-0000-000000000000',
+      firebaseUid: 'demo-guest',
+      email: '',
+      fullName: 'Demo Visitor',
+      avatarUrl: null,
+      organizationId: orgId,
+      organizationName: org.name,
+      isDemoOrg: true,
+      isSuperAdmin: false,
+      effectiveRole: 'school_admin',
+      permissions: GUEST_PERMISSIONS,
+      activeCampusId: campusIds.includes(wanted) ? wanted : campusIds[0],
+      campusAccessIds: campusIds,
+      orgWideAccess: true,
+      activeAcademicYearId: year?.id ?? '',
+      linkedEmployeeId: null,
+      linkedGuardianId: null,
+      linkedStudentId: null,
+      linkedStudentIds: [],
+    };
+    next();
+  } catch (err) {
+    console.error('Demo guest error:', err);
+    res.status(500).json({ error: 'Unable to open the demo school.' });
+  }
+};
