@@ -10,6 +10,7 @@ import { queryClient } from './query';
 import { can, roleGroup, versionLessThan } from './rules';
 import { Button, Message, Splash } from './ui';
 import SignIn from './SignIn';
+import { ChangePassword, VerifyEmail } from './Gates';
 
 type Session = {
   bootstrap: any;
@@ -60,6 +61,7 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
   const signOutButton = <Button title="Sign out" kind="plain" onPress={signOut} />;
   if (!boot.data) {
     if (!boot.error) return <Splash />;
+    if (/verify your email/i.test(boot.error.message)) return <VerifyEmail onDone={() => boot.refetch()} />;
     return (
       <Message title="Couldn't load your account" text={boot.error.message}>
         <Button title="Try again" onPress={() => boot.refetch()} />
@@ -71,6 +73,7 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
   if (minimum && versionLessThan(Constants.expoConfig?.version ?? '0', minimum)) {
     return <Message title="Update required" text="Please install the latest version of the app to continue." />;
   }
+  if (boot.data.user.mustChangePassword) return <ChangePassword onDone={() => boot.refetch()} />;
   if (!role) {
     return (
       <Message title="Use the web portal" text="The mobile app supports students, parents, teachers and school administrators.">

@@ -4,6 +4,7 @@ import { db } from '../../db/index.ts';
 import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees } from '../../db/schema.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
+import { createLogin } from '../tempPassword.ts';
 
 export const usersAccessRouter = Router();
 
@@ -222,7 +223,19 @@ usersAccessRouter.post('/settings/users', requirePermission('settings.manage'), 
       recordId: created.id,
       newValues: { email, roleCode, campusIds },
     });
-    res.status(201).json({ id: created.id });
+    // School admins are expected to set up their own sign-in; everyone else new gets a one-time password.
+    let temporaryPassword: string | null = null;
+    let loginError = false;
+    if (roleCode !== 'school_admin') {
+      try {
+        temporaryPassword = await createLogin(email);
+        if (temporaryPassword) await db.update(profiles).set({ mustChangePassword: true }).where(eq(profiles.id, created.id));
+      } catch (err) {
+        console.error('Create login error:', err);
+        loginError = true; // The user is still added and can use "Create Account".
+      }
+    }
+    res.status(201).json({ id: created.id, temporaryPassword, loginError });
   } catch (err) {
     if (err instanceof Refused) {
       res.status(409).json({ error: err.message });

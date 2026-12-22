@@ -15,6 +15,13 @@
       "when": 1797924575326,
       "tag": "0001_deep_veda",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797937758617,
+      "tag": "0002_sloppy_silverclaw",
+      "breakpoints": true
     }
   ]
 }

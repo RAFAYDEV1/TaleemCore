@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
+import { sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
 import { StatusBar } from 'expo-status-bar';
 import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
@@ -29,7 +29,13 @@ export default function SignIn() {
       setBusy(false);
     }
   }
-  const signIn = () => canSignIn && run(() => signInWithEmailAndPassword(auth, email.trim(), password));
+  const signIn = () =>
+    canSignIn &&
+    run(async () => {
+      const { user } = await signInWithEmailAndPassword(auth, email.trim(), password);
+      // Accounts an admin created have had no verification mail yet.
+      if (!user.emailVerified) await sendEmailVerification(user).catch(() => {});
+    });
 
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.primary }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
