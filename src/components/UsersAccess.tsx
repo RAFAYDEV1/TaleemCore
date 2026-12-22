@@ -47,6 +47,17 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
     }
   };
 
+  const remove = async (u: any) => {
+    if (!window.confirm(`Delete ${u.fullName} (${u.email})? They lose access to your school. This cannot be undone.`)) return;
+    try {
+      await apiFetch(`/api/settings/users/${u.id}`, { method: 'DELETE' });
+      notify('User deleted.');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
   const linkCell = (u: any) => {
     const kind = u.roleCode === 'parent' || u.roleCode === 'student' ? u.roleCode : 'staff';
     const list = records[kind] ?? [];
@@ -140,10 +151,11 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
                 </td>
                 <td className="py-2.5 px-4">{linkCell(u)}</td>
                 <td className="py-2.5 px-4">{!u.isActive ? 'Deactivated' : u.hasLoggedIn ? 'Active' : 'Invited'}</td>
-                <td className="py-2.5 px-4 text-right">
+                <td className="py-2.5 px-4 text-right whitespace-nowrap">
                   <button onClick={() => patch(u.id, { isActive: !u.isActive })} className="text-indigo-800 font-medium cursor-pointer">
                     {u.isActive ? 'Deactivate' : 'Reactivate'}
                   </button>
+                  <button onClick={() => remove(u)} className="ml-3 text-rose-700 font-medium cursor-pointer">Delete</button>
                 </td>
               </tr>
             ))}

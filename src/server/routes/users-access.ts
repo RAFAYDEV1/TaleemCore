@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
-import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees } from '../../db/schema.ts';
+import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees, deviceTokens, notificationReads } from '../../db/schema.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { createLogin } from '../tempPassword.ts';
@@ -331,5 +331,52 @@ usersAccessRouter.patch('/settings/users/:id', requirePermission('settings.manag
   } catch (err) {
     console.error('Update user error:', err);
     res.status(500).json({ error: 'Unable to update user.' });
+  }
+});
+
+// The school record (student, guardian, staff) and past activity stay; only the account's access goes.
+usersAccessRouter.delete('/settings/users/:id', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const id = String(req.params.id);
+    const [target] = await db
+      .select()
+      .from(profiles)
+      .where(and(eq(profiles.id, id), eq(profiles.organizationId, ctx.organizationId)))
+      .limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (id === ctx.profileId) {
+      res.status(400).json({ error: 'You cannot delete your own account.' });
+      return;
+    }
+    if (target.isSuperAdmin) {
+      res.status(403).json({ error: 'Super admin accounts cannot be modified here.' });
+      return;
+    }
+
+    await db.transaction(async (tx) => {
+      // These two have no foreign key; roles and record links are cleared by the database.
+      await tx.delete(deviceTokens).where(eq(deviceTokens.profileId, id));
+      await tx.delete(notificationReads).where(eq(notificationReads.profileId, id));
+      await tx.delete(profiles).where(eq(profiles.id, id));
+    });
+
+    await writeAuditLog({
+      organizationId: ctx.organizationId,
+      actorUserId: ctx.profileId,
+      actorName: ctx.fullName,
+      action: 'DELETE_USER',
+      module: 'settings',
+      tableName: 'profiles',
+      recordId: id,
+      previousValues: { email: target.email, fullName: target.fullName },
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete user error:', err);
+    res.status(500).json({ error: 'Unable to delete user.' });
   }
 });
