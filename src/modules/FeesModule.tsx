@@ -5,6 +5,7 @@ import { PageHeader, StatusLabel, Modal, PrintSheetModal, KpiCard } from '../com
 import { GatewayCheckoutModal, type GatewayChallanTarget, type PakistaniGatewayProvider } from '../components/GatewayCheckoutModal';
 import { formatPKR, formatDateShort } from '../lib/formatters';
 import { useFormState } from '../lib/useFormState';
+import { todayPK, monthStartPK } from '../lib/today';
 
 interface ExtraFeeItem {
   description: string;
@@ -18,7 +19,7 @@ export const FeesModule: React.FC = () => {
   const [tab, setTab] = useState<'challans' | 'generator' | 'gateways' | 'payments' | 'structures' | 'defaulters' | 'late_fees'>('challans');
   const [filterStatus, setFilterStatus] = useState('all');
 
-  const [lateAsOfDate, setLateAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [lateAsOfDate, setLateAsOfDate] = useState(() => todayPK());
   const [latePreview, setLatePreview] = useState<any>(null);
   const [latePolicyForm, setLatePolicyForm] = useState({
     lateFeeGraceDays: 5,
@@ -30,6 +31,8 @@ export const FeesModule: React.FC = () => {
   const [applyingLateFees, setApplyingLateFees] = useState(false);
 
   const [payTarget, setPayTarget] = useState<any | null>(null);
+  // One key per opened dialog, so a double click is recorded once.
+  const payKey = useMemo(() => crypto.randomUUID(), [payTarget]);
   const [checkoutTarget, setCheckoutTarget] = useState<GatewayChallanTarget | null>(null);
   const [checkoutProvider, setCheckoutProvider] = useState<PakistaniGatewayProvider>('jazzcash');
   const [oneBillQuery, setOneBillQuery] = useState('');
@@ -47,8 +50,8 @@ export const FeesModule: React.FC = () => {
     classId: '',
     sectionId: '',
     studentId: '',
-    billingMonth: '2026-12-01',
-    dueDate: '2026-12-10',
+    billingMonth: monthStartPK(),
+    dueDate: todayPK(10),
     includeTransportFee: true,
     carryForwardArrears: false,
     skipAlreadyBilled: true,
@@ -290,7 +293,7 @@ export const FeesModule: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({
           ...payForm,
-          idempotencyKey: `ui-${payTarget.id}-${Date.now()}`,
+          idempotencyKey: payKey,
         }),
       });
       notify(`Receipt ${res.payment.receiptNumber} recorded!`);

@@ -18,6 +18,7 @@ import { PageHeader, StatusLabel, Modal } from '../components/UiPrimitives';
 import { formatDateShort, formatPKR } from '../lib/formatters';
 import { authFetch } from '../lib/firebase';
 import { useFormState } from '../lib/useFormState';
+import { todayPK } from '../lib/today';
 
 // ============================================================================
 // LMS MODULE (HOMEWORK, MATERIALS, AUTO-GRADED QUIZZES)
@@ -503,7 +504,7 @@ export const LibraryModule: React.FC = () => {
   const [bookOpen, setBookOpen] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
   const [bookForm, setBookForm, resetBookForm] = useFormState({ title: '', author: '', category: 'Science', isbn: '', totalCopies: '5', shelfLocation: 'Rack A-1' });
-  const [issueForm, setIssueForm, resetIssueForm] = useFormState({ bookId: '', borrowerName: '', dueDate: '2026-12-01' });
+  const [issueForm, setIssueForm, resetIssueForm] = useFormState({ bookId: '', borrowerName: '', dueDate: todayPK(14) });
 
   const load = useCallback(async () => {
     try {

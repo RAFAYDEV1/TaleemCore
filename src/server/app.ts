@@ -5,6 +5,7 @@ import { rateLimit } from 'express-rate-limit';
 import crypto from 'node:crypto';
 import { requireAuth } from '../middleware/auth.ts';
 import { resolveUserContext, resolveDemoGuest } from './rbac.ts';
+import { requireOwnIds } from './ownIds.ts';
 import { sessionDashboardRouter } from './routes/session-dashboard.ts';
 import { admissionsStudentsRouter } from './routes/admissions-students.ts';
 import { academicsAttendanceTimetableRouter } from './routes/academics-attendance-timetable.ts';
@@ -46,6 +47,8 @@ export function createApp() {
       ? resolveDemoGuest(req, res, next)
       : requireAuth(req, res, () => resolveUserContext(req, res, next)),
   );
+
+  api.use(requireOwnIds);
 
   api.use(sessionDashboardRouter);
   api.use(admissionsStudentsRouter);
