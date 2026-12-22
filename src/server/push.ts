@@ -1,6 +1,6 @@
 import { and, eq, gt, inArray, isNull, isNotNull, or } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { deviceTokens, notifications, profiles, roles, userRoles } from '../db/schema.ts';
+import { deviceTokens, guardians, notifications, profiles, roles, studentGuardians, students, userRoles } from '../db/schema.ts';
 import { visibleNotificationsFor } from './notifications.ts';
 
 type Payload = { title: string; body: string; data?: Record<string, string> };
@@ -45,13 +45,32 @@ export async function sendPushToProfiles(profileIds: string[], payload: Payload)
 
 async function broadcastRecipients(n: typeof notifications.$inferSelect): Promise<string[]> {
   const holders = await db
-    .selectDistinct({ profileId: deviceTokens.profileId, role: roles.code })
+    .selectDistinct({ profileId: deviceTokens.profileId, role: roles.code, campusAccessIds: profiles.campusAccessIds })
     .from(deviceTokens)
     .innerJoin(profiles, eq(profiles.id, deviceTokens.profileId))
     .innerJoin(userRoles, eq(userRoles.userId, profiles.id))
     .innerJoin(roles, eq(roles.id, userRoles.roleId))
     .where(and(eq(profiles.organizationId, n.organizationId), eq(profiles.isActive, true)));
-  return [...new Set(holders.filter((h) => visibleNotificationsFor({ effectiveRole: h.role, profileId: h.profileId }, [n], []).length).map((h) => h.profileId))];
+  // For a campus notice, a family belongs to the campuses its students attend; staff to the ones they can access.
+  const onCampus = new Set<string | null>();
+  if (n.campusId) {
+    const own = await db.select({ id: students.profileId }).from(students).where(eq(students.campusId, n.campusId));
+    const viaGuardian = await db
+      .select({ id: guardians.profileId })
+      .from(guardians)
+      .innerJoin(studentGuardians, eq(studentGuardians.guardianId, guardians.id))
+      .innerJoin(students, eq(students.id, studentGuardians.studentId))
+      .where(eq(students.campusId, n.campusId));
+    for (const r of [...own, ...viaGuardian]) onCampus.add(r.id);
+  }
+  const reaches = (h: (typeof holders)[number]) => {
+    const family = h.role === 'student' || h.role === 'parent';
+    const campuses = !n.campusId || ['super_admin', 'school_admin'].includes(h.role)
+      ? undefined
+      : family ? (onCampus.has(h.profileId) ? [n.campusId] : []) : h.campusAccessIds;
+    return visibleNotificationsFor({ effectiveRole: h.role, profileId: h.profileId }, [n], [], campuses).length > 0;
+  };
+  return [...new Set(holders.filter(reaches).map((h) => h.profileId))];
 }
 
 /** Claims every unsent, recent notification (so each goes out once) and pushes it. Never throws. */

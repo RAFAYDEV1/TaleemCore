@@ -2,10 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import Constants from 'expo-constants';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { createContext, ReactNode, useContext, useEffect, useState } from 'react';
-import { AppState } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import { api, outbox, signOut } from './client';
 import { auth } from './firebase';
 import { registerForPush } from './push';
+import { queryClient } from './query';
 import { can, roleGroup, versionLessThan } from './rules';
 import { Button, Loading, Message } from './ui';
 import SignIn from './SignIn';
@@ -40,11 +41,17 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
   useEffect(() => {
     if (!role) return;
     registerForPush(api).catch(() => {});
-    outbox.flush(uid).catch(() => {});
+    // A background send has no screen of its own, so a rejection is announced.
+    const flush = () =>
+      outbox.flush(uid).then(({ rejected }) => {
+        if (rejected.length) Alert.alert('Attendance was not saved', rejected.join('\n'));
+      }).catch(() => {});
+    flush();
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        outbox.flush(uid).catch(() => {});
-        boot.refetch();
+        flush();
+        // Campus, role and data may all have changed on the web.
+        queryClient.invalidateQueries();
       }
     });
     return () => sub.remove();

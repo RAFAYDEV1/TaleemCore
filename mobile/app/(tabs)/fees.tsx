@@ -12,7 +12,7 @@ export default function Fees() {
   const payInApp = !!bootstrap.organization?.isDemo;
   return (
     <Screen query={query}>
-      <ChildSwitcher items={data?.children} />
+      <ChildSwitcher />
       {!fees ? <Empty text="No fee records." /> : null}
       {fees ? (
         <Card>

@@ -4,7 +4,17 @@ export type OutboxItem = { key: string; uid: string; body: unknown; campusId?: s
 type Storage = { getItem(k: string): Promise<string | null>; setItem(k: string, v: string): Promise<void> };
 const STORE = 'outbox.v1';
 
-/** Queued writes that are safe to repeat: one entry per key, the newest wins. */
+type Register = { date: string; entries: { studentId: string }[] };
+
+/** A later save of the same register changes those students and keeps the earlier, still unsent ones. */
+export function mergeRegister(queued: unknown, next: unknown): Register {
+  const before = queued as Register;
+  const after = next as Register;
+  const byStudent = new Map([...before.entries, ...after.entries].map((e) => [e.studentId, e]));
+  return { ...after, entries: [...byStudent.values()] };
+}
+
+/** Queued writes that are safe to repeat: one entry per key. */
 export function createOutbox(storage: Storage, send: (item: OutboxItem) => Promise<unknown>) {
   // All reads and writes of the stored list go through one chain so flushes and adds cannot interleave.
   let chain: Promise<unknown> = Promise.resolve();
@@ -18,7 +28,15 @@ export function createOutbox(storage: Storage, send: (item: OutboxItem) => Promi
   const same = (a: OutboxItem, b: OutboxItem) => a.key === b.key && a.uid === b.uid;
 
   return {
-    add: (item: OutboxItem) => locked(async () => write([...(await read()).filter((i) => !same(i, item)), item])),
+    add: (item: OutboxItem, merge?: (queued: unknown, next: unknown) => unknown) =>
+      locked(async () => {
+        const items = await read();
+        const queued = items.find((i) => same(i, item));
+        const body = queued && merge ? merge(queued.body, item.body) : item.body;
+        await write([...items.filter((i) => !same(i, item)), { ...item, body }]);
+      }),
+    /** The body still waiting to be sent for this key, if any. */
+    queued: async (uid: string, key: string) => (await read()).find((i) => i.uid === uid && i.key === key)?.body,
     flush: (uid: string) =>
       locked(async () => {
         const rejected: string[] = [];

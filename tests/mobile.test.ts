@@ -7,11 +7,12 @@ import express from 'express';
 import { eq, and, inArray } from 'drizzle-orm';
 import { db, pool } from '../src/db/index.ts';
 import {
-  organizations, campuses, academicYears, students, notifications, notificationReads, deviceTokens, studentAttendance, invoices,
+  organizations, campuses, academicYears, students, notifications, notificationReads, deviceTokens, studentAttendance, invoices, profiles, roles, userRoles,
 } from '../src/db/schema.ts';
+import { sessionDashboardRouter } from '../src/server/routes/session-dashboard.ts';
 import { mobilePortalRouter } from '../src/server/routes/mobile-portal.ts';
 import { dispatchPendingPushes, expoSender, sendPushToProfiles, setPushSender } from '../src/server/push.ts';
-import { visibleNotificationsFor } from '../src/server/notifications.ts';
+import { loadNotifications, visibleNotificationsFor } from '../src/server/notifications.ts';
 
 const [org] = await db.select().from(organizations).where(eq(organizations.isDemo, true)).limit(1);
 const skip = org ? false : 'demo school not seeded yet';
@@ -45,6 +46,7 @@ before(async () => {
   app.use(express.json());
   app.use((req: any, _res, next) => { req.ctx = ctxs[String(req.headers['x-test-user'])]; next(); });
   app.use(mobilePortalRouter);
+  app.use(sessionDashboardRouter);
   server = app.listen(0);
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -200,5 +202,64 @@ test('expo sender reports only unregistered devices as dead', async () => {
     assert.equal(sent[1].to, 'b');
   } finally {
     globalThis.fetch = real;
+  }
+});
+
+const family = (child: number) => ctx(userA, 'parent', ['parent_portal.view'], [kids[child].id]);
+const own = () => `${kids[0].firstName} (${kids[0].admissionNumber}) · student · parent`;
+
+test('mark-all-read covers the notices addressed to a parent\'s own child', { skip }, async () => {
+  const n = await addNotification({ recipientLabel: own() });
+  await call('parent', '/mobile/notifications/mark-all-read', 'POST');
+  const row = (await call('parent', '/mobile/notifications')).body.notifications.find((x: any) => x.id === n.id);
+  assert.equal(row.isRead, true);
+});
+
+test('a campus notice stays on its campus', () => {
+  const rows = ['here', 'there', null].map((campusId) => ({ campusId, recipientProfileId: null, recipientLabel: 'all', eventCode: 'ANNOUNCEMENT' }));
+  const seen = visibleNotificationsFor({ effectiveRole: 'parent', profileId: 'me' }, rows, [], ['here']);
+  assert.deepEqual(seen.map((r) => r.campusId), ['here', null]);
+});
+
+test('other families\' notices do not push a parent\'s own out of the window', { skip }, async () => {
+  const mine = await addNotification({ recipientLabel: own(), createdAt: new Date(Date.now() - 1000) });
+  const others = await db.insert(notifications).values(Array.from({ length: 200 }, () => ({
+    organizationId: org.id, eventCode: 'X', title: 'T', message: 'M', recipientLabel: 'Someone (ZZ-0) · parent',
+  }))).returning();
+  created.push(...others.map((o) => o.id));
+  const rows = await loadNotifications(family(0) as any, 30);
+  assert.ok(rows.some((r) => r.id === mine.id));
+});
+
+test('bootstrap does not send a family other people\'s notices', { skip }, async () => {
+  const theirs = await addNotification({ recipientLabel: 'Guardian (+923001234567)' });
+  const { body } = await call('parent', '/session/bootstrap');
+  assert.ok(!body.notifications.some((n: any) => n.id === theirs.id));
+});
+
+test('approvals list only what can still be decided on this campus', { skip }, async () => {
+  const { pendingApprovals } = (await call('a', '/mobile/admin')).body;
+  assert.ok(pendingApprovals.admissions.every((a: any) => !['approved', 'enrolled', 'rejected'].includes(a.status)));
+  assert.ok(pendingApprovals.expenses.every((e: any) => e.campusId === campus.id));
+});
+
+test('a campus notice is not pushed to a parent with no child on that campus', { skip }, async () => {
+  const profileId = crypto.randomUUID();
+  const [parentRole] = await db.select().from(roles).where(and(eq(roles.organizationId, org.id), eq(roles.code, 'parent'))).limit(1);
+  const token = `campus-${profileId}`;
+  await db.insert(profiles).values({ id: profileId, firebaseUid: profileId, email: `${profileId}@test.local`, fullName: 'P', organizationId: org.id });
+  try {
+    await db.insert(userRoles).values({ userId: profileId, roleId: parentRole.id, organizationId: org.id });
+    await db.insert(deviceTokens).values({ token, profileId, platform: 'ios' });
+    const got: string[] = [];
+    setPushSender(async (tokens, payload) => { if (tokens.includes(token)) got.push(payload.title); return []; });
+    await addNotification({ title: 'campus-only', campusId: campus.id, recipientLabel: 'all' });
+    await addNotification({ title: 'org-wide', recipientLabel: 'all' });
+    await dispatchPendingPushes();
+    assert.deepEqual(got, ['org-wide']);
+  } finally {
+    await db.delete(deviceTokens).where(eq(deviceTokens.token, token));
+    await db.delete(userRoles).where(eq(userRoles.userId, profileId));
+    await db.delete(profiles).where(eq(profiles.id, profileId));
   }
 });

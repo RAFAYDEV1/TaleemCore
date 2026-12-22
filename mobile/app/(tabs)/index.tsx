@@ -29,7 +29,7 @@ export default function Home() {
       <Text style={styles.muted}>{bootstrap.organization?.name}</Text>
       {query.isLoading ? <Loading /> : null}
 
-      {role === 'parent' ? <ChildSwitcher items={data?.children} /> : null}
+      <ChildSwitcher />
       {student ? (
         <>
           <Card title={student.student.fullName}>

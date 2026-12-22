@@ -15,7 +15,7 @@ export default function Academics() {
   const canSubmit = role === 'student';
   return (
     <Screen query={query}>
-      <ChildSwitcher items={data?.children} />
+      <ChildSwitcher />
       {!a ? <Empty text="Nothing to show yet." /> : null}
       {a ? (
         <>

@@ -13,8 +13,11 @@ export function usePortal() {
   return { query, data: query.data, student: student?.student ? student : undefined };
 }
 
-export function ChildSwitcher({ items }: { items?: { id: string; fullName: string }[] }) {
-  const { childId, setChildId } = useSession();
+export function ChildSwitcher() {
+  const { uid, role, campusId, childId, setChildId } = useSession();
+  // The default feed lists the children, and stays cached when another child's feed fails to load.
+  const list = useQuery({ queryKey: [uid, 'portal', '/mobile/parent', campusId], queryFn: () => api('/mobile/parent', { campusId }), enabled: role === 'parent' });
+  const items: { id: string; fullName: string }[] | undefined = list.data?.children;
   if (!items || items.length < 2) return null;
   return (
     <View style={styles.wrap}>

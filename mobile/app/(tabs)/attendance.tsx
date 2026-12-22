@@ -7,7 +7,7 @@ export default function Attendance() {
   const summary = student?.attendanceSummary;
   return (
     <Screen query={query}>
-      <ChildSwitcher items={data?.children} />
+      <ChildSwitcher />
       {summary ? (
         <>
           <Card title={`${summary.attendanceRate}% this academic year`}>

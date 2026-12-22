@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Text, View } from 'react-native';
 import { api, outbox } from '../../src/client';
 import { usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
+import { mergeRegister } from '../../src/outbox';
 import { Button, Card, Empty, Field, Line, Loading, Screen, styles } from '../../src/ui';
 
 const STATUSES = ['present', 'absent', 'late', 'leave'];
@@ -26,7 +27,7 @@ export default function Classes() {
           <Button key={c.sectionId} kind="chip" title={`${c.className} ${c.sectionName}`} selected={sectionId === c.sectionId} onPress={() => setSectionId(c.sectionId)} />
         ))}
       </View>
-      {sectionId ? <Register key={sectionId} sectionId={sectionId} /> : null}
+      {sectionId ? <Register key={`${sectionId}|${today()}`} sectionId={sectionId} date={today()} /> : null}
 
       <Text style={styles.title}>Grade homework</Text>
       {(data?.submissions ?? []).filter((s: any) => s.marksAwarded === null).map((s: any) => (
@@ -39,9 +40,11 @@ export default function Classes() {
   );
 }
 
-function Register({ sectionId }: { sectionId: string }) {
-  const { uid, campusId } = useSession();
-  const date = today();
+function Register({ sectionId, date }: { sectionId: string; date: string }) {
+  const { uid, bootstrap, ...session } = useSession();
+  // Fixed at save time: a send after a campus switch on the web must still land on this campus.
+  const campusId = session.campusId ?? bootstrap.user.activeCampusId;
+  const key = `${sectionId}|${date}`;
   const roster = useQuery({
     queryKey: [uid, 'roster', sectionId, date, campusId],
     queryFn: () => api(`/attendance/students?sectionId=${sectionId}&date=${date}`, { campusId }),
@@ -51,11 +54,19 @@ function Register({ sectionId }: { sectionId: string }) {
   const students: any[] = roster.data?.roster ?? [];
   const statusOf = (s: any) => marks[s.studentId] ?? s.status;
 
+  // Show marks that are saved on the phone but not yet sent.
+  useEffect(() => {
+    outbox.queued(uid, key).then((body: any) => {
+      if (body) setMarks((current) => ({ ...Object.fromEntries(body.entries.map((e: any) => [e.studentId, e.status])), ...current }));
+    });
+  }, [uid, key]);
+
   async function save() {
-    const entries = students.map((s) => ({
+    // Only what the teacher set, so a later send does not undo corrections made elsewhere.
+    const entries = students.filter((s) => marks[s.studentId] !== undefined).map((s) => ({
       studentId: s.studentId, enrollmentId: s.enrollmentId, classId: s.classId, sectionId: s.sectionId, status: statusOf(s), remarks: s.remarks,
     }));
-    await outbox.add({ key: `${sectionId}|${date}`, uid, campusId, body: { date, entries } });
+    await outbox.add({ key, uid, campusId, body: { date, entries } }, mergeRegister);
     setNotice('Saved on this phone. Sending…');
     const { pending, rejected } = await outbox.flush(uid);
     setNotice(rejected.length ? `The school rejected it: ${rejected[0]}` : pending ? 'Saved on this phone. It will be sent when you are back online.' : 'Attendance saved.');
@@ -77,7 +88,7 @@ function Register({ sectionId }: { sectionId: string }) {
           </View>
         </View>
       ))}
-      <Button title="Save attendance" disabled={!students.some((s) => statusOf(s) !== 'unmarked')} onPress={save} />
+      <Button title="Save attendance" disabled={!students.some((s) => marks[s.studentId] !== undefined)} onPress={save} />
       {notice ? <Text style={styles.muted} accessibilityLiveRegion="polite">{notice}</Text> : null}
     </Card>
   );

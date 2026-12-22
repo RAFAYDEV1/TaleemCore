@@ -38,7 +38,7 @@ import {
   guardians,
   studentGuardians,
 } from '../../db/schema.ts';
-import { markNotificationsRead, withReadState } from '../notifications.ts';
+import { loadNotifications, markNotificationsRead } from '../notifications.ts';
 import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { dispatchSmsNotification, getSmsGatewayStatus, normalizePhoneE164 } from '../sms.ts';
@@ -654,7 +654,7 @@ operationsPortalsSettingsRouter.get(
         .orderBy(desc(notifications.createdAt))
         .limit(50);
 
-      res.json({ announcements: ann, notifications: await withReadState(ctx.profileId, notifs) });
+      res.json({ announcements: ann, notifications: await loadNotifications(ctx, notifs.length) });
     } catch (err) {
       console.error('Communications fetch error:', err);
       res.status(500).json({ error: 'Unable to load announcements & notifications.' });

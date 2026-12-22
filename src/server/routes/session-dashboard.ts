@@ -25,7 +25,7 @@ import {
   notifications,
   studentEnrollments,
 } from '../../db/schema.ts';
-import { withReadState } from '../notifications.ts';
+import { loadNotifications } from '../notifications.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 
@@ -43,7 +43,7 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       db.select().from(sections).where(eq(sections.organizationId, oid)).orderBy(asc(sections.name)),
       db.select().from(subjects).where(eq(subjects.organizationId, oid)).orderBy(asc(subjects.name)),
       db.select().from(roles).where(eq(roles.organizationId, oid)),
-      db.select().from(notifications).where(eq(notifications.organizationId, oid)).orderBy(desc(notifications.createdAt)).limit(12),
+      loadNotifications(ctx, 12),
     ]);
 
     const visibleCampuses = ctx.orgWideAccess
@@ -74,7 +74,7 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       sections: orgSections,
       subjects: orgSubjects,
       roles: orgRoles,
-      notifications: await withReadState(ctx.profileId, recentNotifs),
+      notifications: recentNotifs,
     });
   } catch (err) {
     console.error('Bootstrap error:', err);

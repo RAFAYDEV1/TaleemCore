@@ -29,7 +29,9 @@ export function Screen({ query, children }: { query?: { isError: boolean; isRefe
           Couldn't refresh. Showing data from {new Date(query.dataUpdatedAt).toLocaleString()}.
         </Text>
       ) : null}
-      {query?.isError && !query.data ? <Empty text={query.error?.message ?? 'Unable to load.'} /> : children}
+      {query?.isError && !query.data ? <Empty text={query.error?.message ?? 'Unable to load.'} /> : null}
+      {/* Always rendered: the child switcher and Sign out are how you get out of a failed load. */}
+      {children}
     </ScrollView>
   );
 }

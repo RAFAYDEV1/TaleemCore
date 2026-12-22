@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError, createApi } from '../src/api.ts';
-import { createOutbox } from '../src/outbox.ts';
+import { createOutbox, mergeRegister } from '../src/outbox.ts';
 import { can, roleGroup, versionLessThan } from '../src/rules.ts';
 
 const response = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -87,4 +87,18 @@ test('permissions, role groups and version gate', () => {
   assert.equal(versionLessThan('1.0.0', '1.2'), true);
   assert.equal(versionLessThan('1.10.0', '1.9.0'), false);
   assert.equal(versionLessThan('2.0.0', '2.0.0'), false);
+});
+
+test('a second offline save of a register keeps the earlier marks', async () => {
+  const sent: any[] = [];
+  const box = createOutbox(memory(), async (item) => { sent.push(item.body); });
+  const save = (entries: { studentId: string; status: string }[]) =>
+    box.add({ key: 's|d', uid: 'u', body: { date: 'd', entries } }, mergeRegister);
+  await save([{ studentId: '1', status: 'absent' }, { studentId: '2', status: 'present' }]);
+  await save([{ studentId: '2', status: 'late' }]);
+  const queued = (await box.queued('u', 's|d')) as any;
+  assert.deepEqual(queued.entries.map((e: any) => [e.studentId, e.status]), [['1', 'absent'], ['2', 'late']]);
+  await box.flush('u');
+  assert.equal(sent[0].entries.length, 2);
+  assert.equal(await box.queued('u', 's|d'), undefined);
 });

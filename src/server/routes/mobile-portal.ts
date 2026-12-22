@@ -163,7 +163,7 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
   }
 
   // Family filter even for an admin preview, so the preview shows what the student would see.
-  const persisted = await loadNotifications({ effectiveRole: 'student', profileId: ctx.profileId, organizationId: ctx.organizationId }, [student.admissionNumber], 30);
+  const persisted = await loadNotifications({ effectiveRole: 'student', profileId: ctx.profileId, organizationId: ctx.organizationId, linkedStudentId: student.id }, 30);
   const mappedPersisted = persisted.map((n) => ({
     id: n.id,
     category: categorizeNotification(n.eventCode),
@@ -220,7 +220,9 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
       reportCards: reports,
       libraryIssues: books,
     },
-    announcements: orgAnnouncements,
+    announcements: orgAnnouncements.filter(
+      (a) => (!a.campusId || a.campusId === student.campusId) && a.targetRoles.some((r) => /all|student|parent/i.test(r)),
+    ),
     notifications: [...liveAlerts, ...mappedPersisted],
   };
 }
@@ -438,7 +440,7 @@ mobilePortalRouter.get('/mobile/teacher', async (req: ErpRequest, res) => {
       });
     }
 
-    const persisted = await loadNotifications({ effectiveRole: 'teacher', profileId: ctx.profileId, organizationId: ctx.organizationId }, [], 25);
+    const persisted = await loadNotifications({ effectiveRole: 'teacher', profileId: ctx.profileId, organizationId: ctx.organizationId, campusAccessIds: ctx.campusAccessIds }, 25);
     const teacherNotifs = persisted.map((n) => ({
       id: n.id,
       category: categorizeNotification(n.eventCode),
@@ -552,14 +554,15 @@ mobilePortalRouter.get(
       const pendingExpenses = await db
         .select()
         .from(expenses)
-        .where(and(eq(expenses.organizationId, ctx.organizationId), eq(expenses.status, 'pending')))
+        .where(and(eq(expenses.organizationId, ctx.organizationId), eq(expenses.campusId, ctx.activeCampusId), eq(expenses.status, 'pending')))
         .orderBy(desc(expenses.createdAt));
 
       const pendingAdmissions = await db
         .select()
         .from(admissionApplications)
-        .where(eq(admissionApplications.organizationId, ctx.organizationId));
-      const openAdmissions = pendingAdmissions.filter((a) => a.status !== 'enrolled' && a.status !== 'rejected');
+        .where(eq(admissionApplications.organizationId, ctx.organizationId))
+        .orderBy(desc(admissionApplications.createdAt));
+      const openAdmissions = pendingAdmissions.filter((a) => !['approved', 'enrolled', 'rejected'].includes(a.status));
 
       const recentLogs = await db
         .select()
@@ -568,7 +571,7 @@ mobilePortalRouter.get(
         .orderBy(desc(auditLogs.createdAt))
         .limit(15);
 
-      const orgNotifs = await loadNotifications(ctx, [], 30);
+      const orgNotifs = await loadNotifications(ctx, 30);
 
       const totalBilled = Number(invAgg.billed);
       const totalCollected = Number(invAgg.collected);
@@ -650,11 +653,7 @@ mobilePortalRouter.get('/mobile/notifications', async (req: ErpRequest, res) => 
     const ctx = req.ctx!;
     const categoryFilter = typeof req.query.category === 'string' ? req.query.category : 'all';
 
-    const admissionNumbers = ctx.linkedStudentId || ctx.linkedStudentIds.length
-      ? (await db.select({ no: students.admissionNumber }).from(students)
-          .where(inArray(students.id, [...ctx.linkedStudentIds, ...(ctx.linkedStudentId ? [ctx.linkedStudentId] : [])]))).map((r) => r.no)
-      : [];
-    const mapped = (await loadNotifications(ctx, admissionNumbers, 60))
+    const mapped = (await loadNotifications(ctx, 60))
       .map((n) => ({ ...n, category: categorizeNotification(n.eventCode) }))
       .filter((n) => (categoryFilter === 'all' ? true : n.category === categoryFilter));
 
