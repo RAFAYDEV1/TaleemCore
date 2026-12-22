@@ -31,7 +31,7 @@ Prerequisites: Node.js 20+, Docker (for Postgres), and a Firebase project.
    - `npm run serve`: builds the app and serves it compressed and cached (fast; use this to judge speed).
 
 Open http://localhost:3000 (or the `PORT` you set). On first start the server seeds a **demo school** with sample
-data. To sign in as a first user on a demo machine, set `ALLOW_DEMO_SIGNUP="true"`.
+data. A new, verified user is asked to create their own school; set `ALLOW_DEMO_SIGNUP="true"` to also offer the demo.
 
 ## Environment variables
 
@@ -40,7 +40,7 @@ data. To sign in as a first user on a demo machine, set `ALLOW_DEMO_SIGNUP="true
 | `PORT` | HTTP port (default 3000) |
 | `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` | Postgres connection used by the app |
 | `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD` | Postgres login used by `drizzle-kit` (push / migrate) |
-| `ALLOW_DEMO_SIGNUP` | `true` lets any verified Google user self-register into the **demo** school. Keep `false` elsewhere |
+| `ALLOW_DEMO_SIGNUP` | `true` lets a verified user with no school choose the **demo** school. Creating an own school is always open |
 | `GATEWAY_SIGNING_SECRET` | Signs checkout sessions. **Required in production** |
 | `JAZZCASH_*`, `EASYPAISA_*`, `ONEBILL_*` | Live payment gateway keys (see `src/server/paymentGateways.ts`) |
 
@@ -89,8 +89,8 @@ serverless function.
 2. Import the GitHub repo in Vercel. The settings come from `vercel.json`; leave the framework as "Other".
 3. Set these environment variables in Vercel: `DATABASE_URL`, `GATEWAY_SIGNING_SECRET` (a long random string) and, only
    for a demo site, `ALLOW_DEMO_SIGNUP=true`. Add your Vercel domain to Firebase → Authentication → Authorized domains.
-4. Prefer the database's **direct** (non-pooled) connection string for the first request, which seeds the demo school
-   with a Postgres advisory lock.
+4. On Supabase use the **pooler** connection string (the direct host is IPv6-only, which Vercel cannot reach). Use session
+   mode (port 5432) for the first request, which seeds the demo school with a Postgres advisory lock.
 
 Limits on Vercel: file uploads in LMS materials are disabled (serverless disks are read-only and request bodies are capped
 at 4.5 MB), so paste links instead; the rate limiter counts per function instance, not globally.

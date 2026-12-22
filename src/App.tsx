@@ -2,6 +2,7 @@ import React, { lazy, Suspense } from 'react';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { AppShell, AuthScreen } from './components/AppShell';
 import { logOut, refreshEmailVerified, resendVerificationEmail } from './lib/firebase';
+import { SchoolSetup } from './components/SchoolSetup';
 import { ToastContainer } from './components/UiPrimitives';
 const DashboardModule = lazy(() => import('./modules/DashboardModule').then((m) => ({ default: m.DashboardModule })));
 const AdmissionsModule = lazy(() => import('./modules/AdmissionsModule').then((m) => ({ default: m.AdmissionsModule })));
@@ -65,6 +66,7 @@ const VerifyEmailCard: React.FC<{ email: string | null; onContinue: () => void }
 
 const ErpWorkspace: React.FC = () => {
   const { authReady, firebaseUser, loading, error, bootstrap, activeModule, refreshBootstrap } = useErp();
+  const [creatingSchool, setCreatingSchool] = React.useState(false);
 
   if (!authReady) {
     return (
@@ -78,11 +80,15 @@ const ErpWorkspace: React.FC = () => {
     return <AuthScreen />;
   }
 
+  if (creatingSchool) {
+    return <SchoolSetup onCancel={() => setCreatingSchool(false)} />;
+  }
+
   if (!bootstrap && !error) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="bg-white border border-slate-200 rounded-lg p-6 text-center max-w-sm">
-          <div className="text-sm font-semibold text-slate-900">Loading Crescent Grammar School ERP</div>
+          <div className="text-sm font-semibold text-slate-900">Loading your school</div>
           <p className="text-xs text-slate-500 mt-1">Preparing multi-campus workspace and permissions...</p>
         </div>
       </div>
@@ -91,6 +97,10 @@ const ErpWorkspace: React.FC = () => {
 
   if (error && !bootstrap && /verify your email/i.test(error)) {
     return <VerifyEmailCard email={firebaseUser.email} onContinue={() => refreshBootstrap()} />;
+  }
+
+  if (error && !bootstrap && /no school is linked/i.test(error)) {
+    return <SchoolSetup />;
   }
 
   if (error && !bootstrap) {
@@ -164,7 +174,7 @@ const ErpWorkspace: React.FC = () => {
   };
 
   return (
-    <AppShell>
+    <AppShell onCreateSchool={() => setCreatingSchool(true)}>
       <Suspense fallback={<div className="p-8 text-sm text-slate-500">Loading…</div>}>{renderActiveModule()}</Suspense>
       <ToastContainer />
     </AppShell>

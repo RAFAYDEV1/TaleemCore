@@ -278,6 +278,7 @@ export function hasPermission(permissions: string[], required: string): boolean 
 // so role/campus/profile changes made on this instance show up at once (other instances: up to the TTL).
 const CTX_TTL_MS = 60_000;
 const ctxCache = new Map<string, { ctx: NonNullable<ErpRequest['ctx']>; at: number }>();
+export const clearContextCache = () => ctxCache.clear();
 
 export const resolveUserContext = async (
   req: ErpRequest,
@@ -336,7 +337,7 @@ export const resolveUserContext = async (
         .limit(1);
     }
 
-    const needsDemoCampuses = !profile || !profile.activeCampusId || !profile.campusAccessIds?.length;
+    const needsDemoCampuses = !profile?.activeCampusId || !profile?.campusAccessIds?.length;
     const allDemoCampusIds: string[] = needsDemoCampuses
       ? (
           await db
@@ -348,64 +349,30 @@ export const resolveUserContext = async (
       : [];
 
     if (!profile) {
-      // Open signup is demo-only: elsewhere a school admin must pre-create the profile.
-      const [demoOrg] = await db.select().from(organizations).where(eq(organizations.id, demoOrgId)).limit(1);
-      if (!demoOrg?.isDemo || process.env.ALLOW_DEMO_SIGNUP !== 'true') {
-        res.status(403).json({ error: 'No account found for this email. Ask your school administrator for access.' });
-        return;
-      }
-      const [inserted] = await db
-        .insert(profiles)
-        .values({
-          firebaseUid: firebaseUser.uid,
-          organizationId: demoOrgId,
-          fullName: displayName,
-          email,
-          avatarUrl,
-          isSuperAdmin: false,
-          activeDemoRole: 'school_admin',
-          activeCampusId: allDemoCampusIds[0] ?? null,
-          campusAccessIds: allDemoCampusIds,
-          isActive: true,
-          lastLoginAt: new Date(),
-        })
-        .returning();
-      profile = inserted;
+      // Nobody is added to a school silently: the client offers onboarding (POST /session/onboard).
+      res.status(403).json({ error: 'No school is linked to this account yet.' });
+      return;
+    }
 
-      const [schoolAdminRole] = await db
-        .select()
-        .from(roles)
-        .where(and(eq(roles.organizationId, demoOrgId), eq(roles.code, 'school_admin')))
-        .limit(1);
-
-      if (schoolAdminRole) {
-        await db.insert(userRoles).values({
-          userId: profile.id,
-          roleId: schoolAdminRole.id,
-          organizationId: demoOrgId,
-        });
-      }
-    } else {
-      const updates: Record<string, unknown> = { lastLoginAt: new Date() };
-      if (!profile.firebaseUid) updates.firebaseUid = firebaseUser.uid;
-      if (!profile.organizationId) updates.organizationId = demoOrgId;
-      if (!profile.activeCampusId && allDemoCampusIds[0]) updates.activeCampusId = allDemoCampusIds[0];
-      if (!profile.campusAccessIds || profile.campusAccessIds.length === 0) {
-        updates.campusAccessIds = allDemoCampusIds;
-      }
-      if (!profile.activeDemoRole) updates.activeDemoRole = 'school_admin';
-      if (
-        firebaseUser.name &&
-        firebaseUser.name.trim() &&
-        (!profile.fullName || profile.fullName === email.split('@')[0] || profile.fullName === 'School User')
-      ) {
-        updates.fullName = firebaseUser.name.trim();
-      }
-      const stale = !profile.lastLoginAt || Date.now() - new Date(profile.lastLoginAt).getTime() > 10 * 60_000;
-      if (stale || Object.keys(updates).length > 1) {
-        const [updated] = await db.update(profiles).set(updates).where(eq(profiles.id, profile.id)).returning();
-        profile = updated;
-      }
+    const updates: Record<string, unknown> = { lastLoginAt: new Date() };
+    if (!profile.firebaseUid) updates.firebaseUid = firebaseUser.uid;
+    if (!profile.organizationId) updates.organizationId = demoOrgId;
+    if (!profile.activeCampusId && allDemoCampusIds[0]) updates.activeCampusId = allDemoCampusIds[0];
+    if (!profile.campusAccessIds || profile.campusAccessIds.length === 0) {
+      updates.campusAccessIds = allDemoCampusIds;
+    }
+    if (!profile.activeDemoRole) updates.activeDemoRole = 'school_admin';
+    if (
+      firebaseUser.name &&
+      firebaseUser.name.trim() &&
+      (!profile.fullName || profile.fullName === email.split('@')[0] || profile.fullName === 'School User')
+    ) {
+      updates.fullName = firebaseUser.name.trim();
+    }
+    const stale = !profile.lastLoginAt || Date.now() - new Date(profile.lastLoginAt).getTime() > 10 * 60_000;
+    if (stale || Object.keys(updates).length > 1) {
+      const [updated] = await db.update(profiles).set(updates).where(eq(profiles.id, profile.id)).returning();
+      profile = updated;
     }
 
     if (!profile.isActive) {

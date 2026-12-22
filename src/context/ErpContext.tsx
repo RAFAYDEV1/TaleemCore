@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, authFetch, signUpWithEmail } from '../lib/firebase';
+import { auth, authFetch } from '../lib/firebase';
 
 export type ModuleId =
   | 'dashboard'
@@ -79,17 +79,6 @@ interface ErpContextValue {
   notify: (message: string, type?: 'success' | 'error' | 'info') => void;
   toasts: ToastItem[];
   dismissToast: (id: string) => void;
-  registerAccount: (payload: {
-    fullName: string;
-    email: string;
-    password: string;
-    phone?: string;
-    workspaceMode: 'demo' | 'new_school';
-    demoRole?: string;
-    schoolName?: string;
-    campusName?: string;
-    city?: string;
-  }) => Promise<void>;
 }
 
 const ErpContext = createContext<ErpContextValue | null>(null);
@@ -105,7 +94,6 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeModule, setActiveModule] = useState<ModuleId>('dashboard');
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const skipAutoBootstrapRef = useRef(false);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -195,49 +183,10 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
-    if (firebaseUser && !skipAutoBootstrapRef.current) {
+    if (firebaseUser) {
       loadBootstrap();
     }
   }, [firebaseUser]);
-
-  const registerAccount = useCallback(
-    async (payload: {
-      fullName: string;
-      email: string;
-      password: string;
-      phone?: string;
-      workspaceMode: 'demo' | 'new_school';
-      demoRole?: string;
-      schoolName?: string;
-      campusName?: string;
-      city?: string;
-    }) => {
-      skipAutoBootstrapRef.current = true;
-      try {
-        await signUpWithEmail(payload.fullName, payload.email, payload.password);
-        const regRes = await authFetch('/api/session/register', {
-          method: 'POST',
-          body: JSON.stringify({
-            fullName: payload.fullName,
-            phone: payload.phone,
-            workspaceMode: payload.workspaceMode,
-            demoRole: payload.demoRole,
-            schoolName: payload.schoolName,
-            campusName: payload.campusName,
-            city: payload.city,
-          }),
-        });
-        if (!regRes.ok) {
-          const errBody = await regRes.json().catch(() => ({}));
-          throw new Error(errBody.error || 'Account created, but workspace setup failed.');
-        }
-        await loadBootstrap();
-      } finally {
-        skipAutoBootstrapRef.current = false;
-      }
-    },
-    [loadBootstrap],
-  );
 
   const switchCampus = useCallback(
     async (campusId: string) => {
@@ -322,7 +271,6 @@ export const ErpProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify,
         toasts,
         dismissToast,
-        registerAccount,
       }}
     >
       {children}

@@ -30,13 +30,12 @@ import {
   Mail,
   Lock,
   User,
-  School,
   ClipboardCheck,
   UserCheck,
   Receipt,
 } from 'lucide-react';
 import { useErp, type ModuleId } from '../context/ErpContext';
-import { signInWithGoogle, signInWithEmail, resetPassword, logOut } from '../lib/firebase';
+import { signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword, logOut } from '../lib/firebase';
 import { ROLE_LABELS } from '../lib/formatters';
 
 interface NavItem {
@@ -119,7 +118,6 @@ function mapFirebaseAuthError(err: any): string {
 }
 
 export const AuthScreen: React.FC = () => {
-  const { registerAccount } = useErp();
   const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signin');
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -131,12 +129,6 @@ export const AuthScreen: React.FC = () => {
     email: '',
     password: '',
     confirmPassword: '',
-    phone: '',
-    workspaceMode: 'demo' as 'demo' | 'new_school',
-    demoRole: 'school_admin',
-    schoolName: '',
-    campusName: 'Main Campus',
-    city: 'Lahore',
   });
 
   const handleGoogleLogin = async () => {
@@ -200,24 +192,9 @@ export const AuthScreen: React.FC = () => {
       setAuthError('Passwords do not match.');
       return;
     }
-    if (signupForm.workspaceMode === 'new_school' && signupForm.schoolName.trim().length < 3) {
-      setAuthError('Please enter your school name (minimum 3 characters).');
-      return;
-    }
-
     setSigningIn(true);
     try {
-      await registerAccount({
-        fullName: signupForm.fullName.trim(),
-        email: signupForm.email.trim(),
-        password: signupForm.password,
-        phone: signupForm.phone.trim() || undefined,
-        workspaceMode: signupForm.workspaceMode,
-        demoRole: signupForm.demoRole,
-        schoolName: signupForm.schoolName.trim() || undefined,
-        campusName: signupForm.campusName.trim() || undefined,
-        city: signupForm.city.trim() || undefined,
-      });
+      await signUpWithEmail(signupForm.fullName.trim(), signupForm.email.trim(), signupForm.password);
     } catch (err: any) {
       setAuthError(mapFirebaseAuthError(err));
     } finally {
@@ -328,7 +305,7 @@ export const AuthScreen: React.FC = () => {
           </form>
         ) : (
           <form onSubmit={handleEmailSignUp} className="space-y-3 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">Full Name *</label>
                 <div className="relative">
@@ -342,16 +319,6 @@ export const AuthScreen: React.FC = () => {
                     className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-md focus:outline-none focus:border-indigo-700"
                   />
                 </div>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Phone (Optional)</label>
-                <input
-                  type="tel"
-                  value={signupForm.phone}
-                  onChange={(e) => setSignupForm({ ...signupForm, phone: e.target.value })}
-                  placeholder="+92 300 1234567"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-md focus:outline-none focus:border-indigo-700 font-mono"
-                />
               </div>
             </div>
 
@@ -397,96 +364,12 @@ export const AuthScreen: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-1">
-              <label className="block font-medium text-slate-700 mb-1.5">Workspace Setup</label>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setSignupForm({ ...signupForm, workspaceMode: 'demo' })}
-                  className={`p-2.5 text-left border rounded-md cursor-pointer transition-colors ${
-                    signupForm.workspaceMode === 'demo'
-                      ? 'border-indigo-700 bg-indigo-50/60 text-indigo-950'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="font-semibold">Explore Demo School</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Crescent Grammar (seeded data)</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSignupForm({ ...signupForm, workspaceMode: 'new_school' })}
-                  className={`p-2.5 text-left border rounded-md cursor-pointer transition-colors ${
-                    signupForm.workspaceMode === 'new_school'
-                      ? 'border-indigo-700 bg-indigo-50/60 text-indigo-950'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="font-semibold flex items-center gap-1">
-                    <School className="w-3.5 h-3.5 text-indigo-700" />
-                    Register New School
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Clean isolated tenant</div>
-                </button>
-              </div>
-            </div>
-
-            {signupForm.workspaceMode === 'demo' ? (
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Starting Demo Role</label>
-                <select
-                  value={signupForm.demoRole}
-                  onChange={(e) => setSignupForm({ ...signupForm, demoRole: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-md bg-white"
-                >
-                  {ALL_DEMO_ROLES.filter((r) => r !== 'super_admin').map((r) => (
-                    <option key={r} value={r}>
-                      {ROLE_LABELS[r] || r}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">School / Institution Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={signupForm.schoolName}
-                    onChange={(e) => setSignupForm({ ...signupForm, schoolName: e.target.value })}
-                    placeholder="e.g. Beaconhouse Academy"
-                    className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-md"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">Main Campus Name</label>
-                    <input
-                      type="text"
-                      value={signupForm.campusName}
-                      onChange={(e) => setSignupForm({ ...signupForm, campusName: e.target.value })}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-md"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">City</label>
-                    <input
-                      type="text"
-                      value={signupForm.city}
-                      onChange={(e) => setSignupForm({ ...signupForm, city: e.target.value })}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-md"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
             <button
               type="submit"
               disabled={signingIn}
               className="w-full py-2.5 bg-indigo-800 hover:bg-indigo-900 disabled:opacity-60 text-white text-sm font-semibold rounded-md transition-colors cursor-pointer"
             >
-              {signingIn ? 'Creating Account...' : 'Create Account & Launch Workspace'}
+              {signingIn ? 'Creating Account...' : 'Create Account'}
             </button>
           </form>
         )}
@@ -518,7 +401,7 @@ export const AuthScreen: React.FC = () => {
   );
 };
 
-export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const AppShell: React.FC<{ children: React.ReactNode; onCreateSchool: () => void }> = ({ children, onCreateSchool }) => {
   const {
     bootstrap,
     activeCampusId,
@@ -699,6 +582,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 </option>
               ))}
             </select>
+
+            {bootstrap.organization?.isDemo && (
+              <button onClick={onCreateSchool} className="text-xs font-semibold bg-indigo-800 text-white rounded-md px-3 py-1.5 cursor-pointer whitespace-nowrap">
+                Create your school
+              </button>
+            )}
 
             {/* Demo Role Switcher (only shown when organization.isDemo === true) */}
             {bootstrap.organization?.isDemo && (

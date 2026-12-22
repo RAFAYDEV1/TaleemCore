@@ -12,6 +12,7 @@ import { examsLmsRouter } from './routes/exams-lms.ts';
 import { feesAccountingPayrollRouter } from './routes/fees-accounting-payroll.ts';
 import { operationsPortalsSettingsRouter } from './routes/operations-portals-settings.ts';
 import { usersAccessRouter } from './routes/users-access.ts';
+import { onboard } from './routes/onboarding.ts';
 import { mobilePortalRouter } from './routes/mobile-portal.ts';
 
 
@@ -35,6 +36,8 @@ export function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'taleemcore-erp' });
   });
+
+  app.post('/api/session/onboard', requireAuth, onboard);
 
   // Protected ERP API Router
   const api = express.Router();
