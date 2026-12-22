@@ -1,20 +1,24 @@
 import Constants from 'expo-constants';
+import { isRunningInExpoGo } from 'expo';
 import * as Device from 'expo-device';
-import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import type { createApi } from './api';
 
 type Api = ReturnType<typeof createApi>;
 let registered: string | null = null;
 
-Notifications.setNotificationHandler({
+// Expo Go on Android throws as soon as expo-notifications is imported, so load it only where it works.
+export const Notifications: typeof import('expo-notifications') | null =
+  Platform.OS === 'android' && isRunningInExpoGo() ? null : require('expo-notifications');
+
+Notifications?.setNotificationHandler({
   handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: false, shouldSetBadge: false }),
 });
 
 export async function registerForPush(api: Api) {
   const projectId = Constants.expoConfig?.extra?.eas?.projectId;
   // Push needs a real device and an EAS project (`eas init` writes the id into app.json).
-  if (!Device.isDevice || !projectId) return;
+  if (!Notifications || !Device.isDevice || !projectId) return;
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', { name: 'School updates', importance: Notifications.AndroidImportance.DEFAULT });
   }
