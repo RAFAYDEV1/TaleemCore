@@ -31,6 +31,8 @@ export const FeesModule: React.FC = () => {
   const [applyingLateFees, setApplyingLateFees] = useState(false);
 
   const [payTarget, setPayTarget] = useState<any | null>(null);
+  // One key per opened dialog, so a double click is recorded once.
+  const payKey = useMemo(() => crypto.randomUUID(), [payTarget]);
   const [checkoutTarget, setCheckoutTarget] = useState<GatewayChallanTarget | null>(null);
   const [checkoutProvider, setCheckoutProvider] = useState<PakistaniGatewayProvider>('jazzcash');
   const [oneBillQuery, setOneBillQuery] = useState('');
@@ -291,7 +293,7 @@ export const FeesModule: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({
           ...payForm,
-          idempotencyKey: `ui-${payTarget.id}-${Date.now()}`,
+          idempotencyKey: payKey,
         }),
       });
       notify(`Receipt ${res.payment.receiptNumber} recorded!`);

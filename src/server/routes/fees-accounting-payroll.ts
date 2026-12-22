@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { eq, and, desc, asc, sql, inArray, gte, lte } from 'drizzle-orm';
+import { eq, ne, isNull, or, and, desc, asc, sql, inArray, gte, lte } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   organizations,
@@ -215,7 +215,7 @@ feesAccountingPayrollRouter.get(
       const campusAccounts = await db
         .select()
         .from(accounts)
-        .where(eq(accounts.organizationId, ctx.organizationId));
+        .where(and(eq(accounts.organizationId, ctx.organizationId), or(eq(accounts.campusId, ctx.activeCampusId), isNull(accounts.campusId))));
 
       const enrRows = await db
         .select({
@@ -905,22 +905,31 @@ feesAccountingPayrollRouter.post(
       }
 
       const result = await db.transaction(async (tx) => {
-        // Idempotency guard
-        const [existingPay] = await tx
-          .select()
-          .from(payments)
-          .where(eq(payments.idempotencyKey, idempotencyKey))
-          .limit(1);
-        if (existingPay) {
-          return { payment: existingPay, deduplicated: true };
-        }
-
         // Row lock on invoice to prevent concurrent overpayment
         const lockedRows = await tx.execute(
           sql`SELECT id, total_amount, paid_amount, status, student_id, campus_id, invoice_number FROM invoices WHERE id = ${req.params.id} AND organization_id = ${ctx.organizationId} FOR UPDATE`,
         );
         const invRow: any = lockedRows.rows[0];
-        if (!invRow) throw new Error('INVOICE_NOT_FOUND');
+        if (!invRow || !canUserPayInvoice(ctx, invRow.student_id, invRow.campus_id)) throw new Error('INVOICE_NOT_FOUND');
+
+        // Checked after the lock, so a repeat of the same request waits and then sees the first one.
+        const [existingPay] = await tx
+          .select()
+          .from(payments)
+          .where(and(eq(payments.idempotencyKey, idempotencyKey), eq(payments.organizationId, ctx.organizationId)))
+          .limit(1);
+        if (existingPay) {
+          return { payment: existingPay, deduplicated: true };
+        }
+
+        // The money can only go into an account of the challan's campus (or a school-wide one).
+        const usable = (
+          await tx.select().from(accounts).where(and(eq(accounts.organizationId, ctx.organizationId), eq(accounts.isActive, true)))
+        ).filter((a) => !a.campusId || a.campusId === invRow.campus_id);
+        const account = accountId
+          ? usable.find((a) => a.id === accountId)
+          : usable.find((a) => a.accountType !== 'petty_cash');
+        if (accountId && !account) throw new Error('ACCOUNT_NOT_FOUND');
 
         const remaining = Number(invRow.total_amount) - Number(invRow.paid_amount);
         if (amountNum > remaining + 0.01) {
@@ -961,15 +970,7 @@ feesAccountingPayrollRouter.post(
           .returning();
 
         // Update destination account + immutable financial transaction
-        let targetAccountId = accountId;
-        if (!targetAccountId) {
-          const [defaultAcc] = await tx
-            .select()
-            .from(accounts)
-            .where(eq(accounts.organizationId, ctx.organizationId))
-            .limit(1);
-          targetAccountId = defaultAcc?.id || null;
-        }
+        const targetAccountId = account?.id;
 
         if (targetAccountId) {
           await tx.execute(
@@ -1008,6 +1009,10 @@ feesAccountingPayrollRouter.post(
     } catch (err: any) {
       if (err?.message === 'INVOICE_NOT_FOUND') {
         res.status(404).json({ error: 'Fee challan not found.' });
+        return;
+      }
+      if (err?.message === 'ACCOUNT_NOT_FOUND') {
+        res.status(400).json({ error: 'That account does not belong to the challan\'s campus.' });
         return;
       }
       if (String(err?.message || '').startsWith('OVERPAYMENT:')) {
@@ -1869,13 +1874,13 @@ feesAccountingPayrollRouter.post(
           .where(and(eq(payrollRuns.id, req.params.id), eq(payrollRuns.organizationId, ctx.organizationId)))
           .limit(1);
         if (!run) throw new Error('NOT_FOUND');
-        if (run.status === 'disbursed') throw new Error('ALREADY_DISBURSED');
-
+        // Check and change in one statement, so two clicks cannot both pay.
         const [saved] = await tx
           .update(payrollRuns)
           .set({ status: 'disbursed', accountId, approvedBy: ctx.profileId })
-          .where(eq(payrollRuns.id, run.id))
+          .where(and(eq(payrollRuns.id, run.id), ne(payrollRuns.status, 'disbursed')))
           .returning();
+        if (!saved) throw new Error('ALREADY_DISBURSED');
 
         await tx.execute(
           sql`UPDATE accounts SET current_balance = current_balance - ${run.totalNet}::numeric WHERE id = ${accountId} AND organization_id = ${ctx.organizationId}`,
@@ -2078,8 +2083,10 @@ feesAccountingPayrollRouter.patch(
               eq(expenses.campusId, ctx.activeCampusId),
             ),
           )
-          .limit(1);
+          .limit(1)
+          .for('update');
         if (!exp) throw new Error('NOT_FOUND');
+        if (exp.status === 'paid') throw new Error('ALREADY_PAID');
 
         const chosenAccountId = accountId || exp.accountId;
         const [saved] = await tx
@@ -2123,6 +2130,10 @@ feesAccountingPayrollRouter.patch(
     } catch (err: any) {
       if (err?.message === 'NOT_FOUND') {
         res.status(404).json({ error: 'Expense voucher not found in active campus.' });
+        return;
+      }
+      if (err?.message === 'ALREADY_PAID') {
+        res.status(409).json({ error: 'This expense is already paid.' });
         return;
       }
       if (err?.message === 'ACCOUNT_NOT_FOUND') {
