@@ -122,9 +122,18 @@ test('parent sees only linked children', { skip }, async () => {
 
 test('admin KPIs match a row-by-row computation', { skip }, async () => {
   const scope = (t: typeof invoices | typeof studentAttendance) => and(eq(t.organizationId, org.id), eq(t.campusId, campus.id));
-  const inv = await db.select().from(invoices).where(scope(invoices));
-  const att = await db.select().from(studentAttendance).where(scope(studentAttendance));
-  const { kpis } = (await call('a', '/mobile/admin')).body;
+  // Other test files bill the same demo campus in parallel: read until the rows hold still around the request.
+  const rows = async () => ({
+    inv: await db.select().from(invoices).where(scope(invoices)).orderBy(invoices.id),
+    att: await db.select().from(studentAttendance).where(scope(studentAttendance)).orderBy(studentAttendance.id),
+  });
+  let before, after, kpis;
+  do {
+    before = await rows();
+    kpis = (await call('a', '/mobile/admin')).body.kpis;
+    after = await rows();
+  } while (JSON.stringify(before) !== JSON.stringify(after));
+  const { inv, att } = after;
   assert.equal(kpis.totalBilled, inv.reduce((s, i) => s + Number(i.totalAmount), 0));
   assert.equal(kpis.totalCollected, inv.reduce((s, i) => s + Number(i.paidAmount), 0));
   assert.equal(kpis.overdueChallansCount, inv.filter((i) => i.status === 'overdue').length);
