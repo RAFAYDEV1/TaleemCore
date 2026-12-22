@@ -5,7 +5,7 @@ import { api } from '../../src/client';
 import { useHeader, usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
-import { Button, Card, Empty, IconBubble, Line, Loading, Notice, pkr, Screen, styles, Text, useToast } from '../../src/ui';
+import { Button, Card, Empty, IconBubble, Loading, Notice, pkr, Screen, styles, Text, useToast } from '../../src/ui';
 
 const QUEUES = [
   { key: 'leaves', icon: 'calendar-outline' as const, type: 'leave', permission: 'attendance.approve', title: (x: any) => `${x.applicantType} leave`, detail: (x: any) => `${formatDate(x.startDate)} to ${formatDate(x.endDate)} · ${x.reason}` },
@@ -66,13 +66,6 @@ export default function Approvals() {
           </View>
         </Card>
       ))}
-      {data?.recentAuditLogs?.length ? (
-        <Card title="Recent activity">
-          {data.recentAuditLogs.map((l: any) => (
-            <Line key={l.id} left={`${l.actorName ?? 'System'} · ${l.action}`} right={formatDate(l.createdAt)} />
-          ))}
-        </Card>
-      ) : null}
     </Screen>
   );
 }
