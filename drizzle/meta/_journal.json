@@ -8,6 +8,13 @@
       "when": 1797420455668,
       "tag": "0000_spooky_banshee",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797924575326,
+      "tag": "0001_deep_veda",
+      "breakpoints": true
     }
   ]
 }

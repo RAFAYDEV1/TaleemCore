@@ -25,6 +25,7 @@ import {
   notifications,
   studentEnrollments,
 } from '../../db/schema.ts';
+import { withReadState } from '../notifications.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 
@@ -71,7 +72,7 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       sections: orgSections,
       subjects: orgSubjects,
       roles: orgRoles,
-      notifications: recentNotifs,
+      notifications: await withReadState(ctx.profileId, recentNotifs),
     });
   } catch (err) {
     console.error('Bootstrap error:', err);

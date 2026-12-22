@@ -38,6 +38,7 @@ import {
   guardians,
   studentGuardians,
 } from '../../db/schema.ts';
+import { markNotificationsRead, withReadState } from '../notifications.ts';
 import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { dispatchSmsNotification, getSmsGatewayStatus, normalizePhoneE164 } from '../sms.ts';
@@ -653,7 +654,7 @@ operationsPortalsSettingsRouter.get(
         .orderBy(desc(notifications.createdAt))
         .limit(50);
 
-      res.json({ announcements: ann, notifications: notifs });
+      res.json({ announcements: ann, notifications: await withReadState(ctx.profileId, notifs) });
     } catch (err) {
       console.error('Communications fetch error:', err);
       res.status(500).json({ error: 'Unable to load announcements & notifications.' });
@@ -702,10 +703,7 @@ operationsPortalsSettingsRouter.post(
 operationsPortalsSettingsRouter.patch('/communications/notifications/:id/read', async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    await db
-      .update(notifications)
-      .set({ isRead: true })
-      .where(and(eq(notifications.id, req.params.id), eq(notifications.organizationId, ctx.organizationId)));
+    await markNotificationsRead(ctx, req.params.id);
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Unable to mark notification read.' });
