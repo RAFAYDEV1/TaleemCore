@@ -1,11 +1,13 @@
 import { Router } from 'express';
-import { eq, and, inArray } from 'drizzle-orm';
+import { eq, and, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
-import { profiles, roles, userRoles, campuses, students, guardians, studentGuardians, employees } from '../../db/schema.ts';
+import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees } from '../../db/schema.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 
 export const usersAccessRouter = Router();
+
+class Refused extends Error {}
 
 const ASSIGNABLE = SYSTEM_ROLES.filter((r) => r !== 'super_admin');
 const ORG_WIDE = ['school_admin'];
@@ -167,25 +169,45 @@ usersAccessRouter.post('/settings/users', requirePermission('settings.manage'), 
       res.status(400).json({ error: 'Role is not configured for this school.' });
       return;
     }
-    const [existing] = await db.select({ id: profiles.id }).from(profiles).where(eq(profiles.email, email)).limit(1);
-    if (existing) {
-      res.status(409).json({ error: 'A user with this email already exists.' });
-      return;
-    }
-
+    const access = {
+      organizationId: ctx.organizationId,
+      campusAccessIds: campusIds,
+      activeCampusId: campusIds[0] ?? null,
+      activeDemoRole: roleCode,
+    };
     const created = await db.transaction(async (tx) => {
-      const [p] = await tx
-        .insert(profiles)
-        .values({
-          organizationId: ctx.organizationId,
-          fullName,
-          email,
-          campusAccessIds: campusIds,
-          activeCampusId: campusIds[0] ?? null,
-          activeDemoRole: roleCode,
-          isActive: true,
+      // Same lock as onboarding, so this person cannot be creating a school at this moment.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${email}))`);
+      const [found] = await tx
+        .select({
+          id: profiles.id,
+          orgId: profiles.organizationId,
+          isDemo: organizations.isDemo,
+          isActive: profiles.isActive,
+          isSuperAdmin: profiles.isSuperAdmin,
         })
-        .returning();
+        .from(profiles)
+        .leftJoin(organizations, eq(profiles.organizationId, organizations.id))
+        .where(eq(profiles.email, email))
+        .limit(1);
+
+      let p: { id: string };
+      if (!found) {
+        [p] = await tx.insert(profiles).values({ ...access, fullName, email }).returning({ id: profiles.id });
+      } else {
+        if (found.orgId === ctx.organizationId) throw new Refused('This person is already a user of your school.');
+        // Only an account with no school, or one parked in the demo school, may move. Never take another school's user.
+        if (!found.isActive || found.isSuperAdmin || (found.orgId && !found.isDemo)) {
+          throw new Refused('This account belongs to another school and cannot be added.');
+        }
+        // Whatever it was linked to in the demo school stays behind.
+        for (const table of [students, guardians, employees]) {
+          await tx.update(table).set({ profileId: null }).where(eq(table.profileId, found.id));
+        }
+        await tx.delete(userRoles).where(eq(userRoles.userId, found.id));
+        await tx.update(profiles).set({ ...access, updatedAt: new Date() }).where(eq(profiles.id, found.id));
+        p = found;
+      }
       await tx.insert(userRoles).values({ userId: p.id, roleId: role.id, organizationId: ctx.organizationId });
       return p;
     });
@@ -202,6 +224,10 @@ usersAccessRouter.post('/settings/users', requirePermission('settings.manage'), 
     });
     res.status(201).json({ id: created.id });
   } catch (err) {
+    if (err instanceof Refused) {
+      res.status(409).json({ error: err.message });
+      return;
+    }
     console.error('Invite user error:', err);
     res.status(500).json({ error: 'Unable to add user.' });
   }
