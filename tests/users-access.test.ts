@@ -1,12 +1,15 @@
 // Integration test: needs the local Postgres (docker) with the demo school already seeded (log in once).
 import 'dotenv/config';
-import test from 'node:test';
+import test, { after } from 'node:test';
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { eq } from 'drizzle-orm';
 import { db, pool } from '../src/db/index.ts';
-import { organizations, campuses, profiles } from '../src/db/schema.ts';
+import { organizations, campuses, profiles, userRoles } from '../src/db/schema.ts';
 import { usersAccessRouter } from '../src/server/routes/users-access.ts';
+
+after(() => pool.end());
 
 test('invite, duplicate, role change, self-protection', async (t) => {
   const [org] = await db.select().from(organizations).where(eq(organizations.isDemo, true)).limit(1);
@@ -41,6 +44,40 @@ test('invite, duplicate, role change, self-protection', async (t) => {
   } finally {
     await db.delete(profiles).where(eq(profiles.email, email));
     srv.close();
-    await pool.end();
   }
+});
+
+test('an existing account moves only from no school or the demo school', async (t) => {
+  const [demo] = await db.select().from(organizations).where(eq(organizations.isDemo, true)).limit(1);
+  if (!demo) return t.skip('demo school not seeded yet');
+  const [campus] = await db.select().from(campuses).where(eq(campuses.organizationId, demo.id)).limit(1);
+  const [other] = await db.insert(organizations).values({ ...demo, id: crypto.randomUUID(), name: 'Other School', slug: `other-${Date.now()}`, isDemo: false }).returning();
+  const person = async (organizationId: string | null) =>
+    (await db.insert(profiles).values({ organizationId, fullName: 'Existing', email: `existing-${crypto.randomUUID()}@test.invalid` }).returning())[0];
+  const people = [await person(null), await person(other.id), await person(demo.id)];
+
+  const app = express();
+  app.use(express.json());
+  app.use((req: any, _res, next) => ((req.ctx = { organizationId: demo.id, profileId: null, fullName: 'Test', permissions: ['*'] }), next()));
+  app.use(usersAccessRouter);
+  const srv = app.listen(0);
+  t.after(async () => {
+    srv.close();
+    for (const p of people) {
+      await db.delete(userRoles).where(eq(userRoles.userId, p.id));
+      await db.delete(profiles).where(eq(profiles.id, p.id));
+    }
+    await db.delete(organizations).where(eq(organizations.id, other.id));
+  });
+  const add = async (email: string) =>
+    (await fetch(`http://127.0.0.1:${(srv.address() as any).port}/settings/users`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, fullName: 'X', roleCode: 'teacher', campusIds: [campus.id] }),
+    })).status;
+
+  assert.equal(await add(people[0].email), 201);
+  assert.equal(await add(people[1].email), 409);
+  assert.equal(await add(people[2].email), 409);
+  assert.equal((await db.select().from(profiles).where(eq(profiles.id, people[0].id)))[0].organizationId, demo.id);
 });
