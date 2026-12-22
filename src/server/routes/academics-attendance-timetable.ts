@@ -25,6 +25,7 @@ import {
 import { type ErpRequest, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { dispatchSmsNotification } from '../sms.ts';
+import { todayPK, timePK } from '../../lib/today.ts';
 
 export const academicsAttendanceTimetableRouter = Router();
 
@@ -320,7 +321,7 @@ academicsAttendanceTimetableRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const dateStr = String(req.query.date || new Date().toISOString().slice(0, 10));
+      const dateStr = String(req.query.date || todayPK());
       const sectionId = req.query.sectionId ? String(req.query.sectionId) : null;
 
       const enrs = await db
@@ -475,7 +476,7 @@ academicsAttendanceTimetableRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const dateStr = String(req.query.date || new Date().toISOString().slice(0, 10));
+      const dateStr = String(req.query.date || todayPK());
       const emps = await db
         .select()
         .from(employees)
@@ -959,8 +960,8 @@ academicsAttendanceTimetableRouter.post(
       if (rawCode.startsWith('TALEEMCORE:STU:') || rawCode.startsWith('TALEEMCORE:EMP:')) {
         rawCode = rawCode.split(':').slice(2).join(':').trim();
       }
-      const dateStr = String(req.body?.date || new Date().toISOString().slice(0, 10));
-      const checkInTime = String(req.body?.checkInTime || new Date().toTimeString().slice(0, 5));
+      const dateStr = String(req.body?.date || todayPK());
+      const checkInTime = String(req.body?.checkInTime || timePK());
 
       if (!rawCode) {
         res.status(400).json({ error: 'Enter or scan a Student Admission # or Employee Code.' });

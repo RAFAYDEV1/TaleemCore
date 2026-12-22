@@ -38,6 +38,7 @@ import {
   verifyCheckoutSession,
   type PakistaniGatewayProvider,
 } from '../paymentGateways.ts';
+import { todayPK } from '../../lib/today.ts';
 
 export const feesAccountingPayrollRouter = Router();
 
@@ -170,7 +171,7 @@ feesAccountingPayrollRouter.get(
           campusId: ctx.activeCampusId,
           actorUserId: ctx.profileId,
           actorName: ctx.fullName,
-          asOfDate: new Date().toISOString().slice(0, 10),
+          asOfDate: todayPK(),
         });
         if (autoRes.appliedCount > 0) {
           await writeAuditLog({
@@ -540,7 +541,7 @@ feesAccountingPayrollRouter.post(
               enrollmentId: row.enrollment.id,
               invoiceNumber: `${typePrefix}-${ymCode}-${seq}`,
               billingMonth: String(billingMonth),
-              issueDate: issueDate ? String(issueDate) : new Date().toISOString().slice(0, 10),
+              issueDate: issueDate ? String(issueDate) : todayPK(),
               dueDate: String(dueDate),
               items: lineItems,
               subtotalAmount: subtotal.toFixed(2),
@@ -711,7 +712,7 @@ feesAccountingPayrollRouter.get(
       const asOfDate =
         typeof req.query.asOfDate === 'string' && req.query.asOfDate
           ? req.query.asOfDate
-          : new Date().toISOString().slice(0, 10);
+          : todayPK();
 
       const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
       const graceDays = Number(org?.settings?.lateFeeGraceDays ?? 5);
@@ -832,7 +833,7 @@ feesAccountingPayrollRouter.post(
       const asOfDate =
         typeof req.body?.asOfDate === 'string' && req.body.asOfDate
           ? req.body.asOfDate
-          : new Date().toISOString().slice(0, 10);
+          : todayPK();
 
       const resBatch = await applyDueLateFeesForCampus({
         organizationId: ctx.organizationId,
@@ -938,7 +939,7 @@ feesAccountingPayrollRouter.post(
           })
           .where(eq(invoices.id, req.params.id));
 
-        const receiptNo = `RCPT-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
+        const receiptNo = `RCPT-${todayPK().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
         const payRef = `PAY-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
 
         const [pmt] = await tx
@@ -1500,7 +1501,7 @@ feesAccountingPayrollRouter.post('/fees/gateway/confirm', async (req: ErpRequest
         })
         .where(eq(invoices.id, invRow.id));
 
-      const receiptNo = `RCPT-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
+      const receiptNo = `RCPT-${todayPK().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
       const extPrefix = session.provider === 'jazzcash' ? 'JC-TID' : session.provider === 'easypaisa' ? 'EP-AUTH' : '1L-STAN';
       const externalTxnRef = `${extPrefix}-${Math.floor(10000000 + Math.random() * 89999999)}`;
 
@@ -1708,7 +1709,7 @@ feesAccountingPayrollRouter.post('/staff', requirePermission('staff.manage'), as
         department: String(b.department || 'Academics'),
         designation: String(b.designation || 'Lecturer'),
         isTeacher: Boolean(b.isTeacher),
-        joiningDate: String(b.joiningDate || new Date().toISOString().slice(0, 10)),
+        joiningDate: String(b.joiningDate || todayPK()),
         basicSalary: Number(b.basicSalary || 50000).toFixed(2),
         allowances: Array.isArray(b.allowances) ? b.allowances : [{ name: 'Medical Allowance', amount: 3500 }],
         deductions: Array.isArray(b.deductions) ? b.deductions : [{ name: 'EOBI Fund', amount: 1500 }],
@@ -1774,7 +1775,7 @@ feesAccountingPayrollRouter.get('/payroll', requirePermission('payroll.view'), a
 feesAccountingPayrollRouter.post('/payroll/runs', requirePermission('payroll.manage'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    const payrollMonth = String(req.body.payrollMonth || `${new Date().toISOString().slice(0, 7)}-01`);
+    const payrollMonth = String(req.body.payrollMonth || `${todayPK().slice(0, 7)}-01`);
 
     const created = await db.transaction(async (tx) => {
       const staffList = await tx
@@ -2040,7 +2041,7 @@ feesAccountingPayrollRouter.post(
           title: String(b.title).trim(),
           description: b.description ? String(b.description).trim() : null,
           amount: amountNum.toFixed(2),
-          expenseDate: String(b.expenseDate || new Date().toISOString().slice(0, 10)),
+          expenseDate: String(b.expenseDate || todayPK()),
           status: 'pending',
           createdBy: ctx.profileId,
         })
@@ -2184,7 +2185,7 @@ function parseVoucherMeta(exp: any, accountTypeMap: Record<string, string>) {
     descText.startsWith('[PETTY CASH]');
 
   const voucherType: 'petty_cash' | 'operational' = isPettyCash ? 'petty_cash' : 'operational';
-  const year = String(exp.expenseDate || new Date().toISOString().slice(0, 10)).slice(0, 4);
+  const year = String(exp.expenseDate || todayPK()).slice(0, 4);
   const voucherNumber = `${voucherType === 'petty_cash' ? 'PCV' : 'OPV'}-${year}-${String(exp.id).slice(0, 6).toUpperCase()}`;
 
   // Extract optional structured tokens if saved via petty-cash voucher endpoint
@@ -2294,7 +2295,7 @@ feesAccountingPayrollRouter.get(
         .orderBy(desc(financialTransactions.txnDate))
         .limit(40);
 
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = todayPK();
       const monthPrefix = todayIso.slice(0, 7);
 
       const pendingVouchers = enrichedVouchers.filter((v) => v.status === 'pending');
@@ -2346,7 +2347,7 @@ feesAccountingPayrollRouter.post(
       const title = String(b.title || '').trim();
       const category = String(b.category || 'Campus Operations').trim();
       const amountNum = Number(b.amount);
-      const expenseDate = String(b.expenseDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const expenseDate = String(b.expenseDate || todayPK()).slice(0, 10);
       const payeeName = String(b.payeeName || '').trim();
       const receiptRef = String(b.receiptRef || '').trim();
       const notes = String(b.description || '').trim();
@@ -2623,7 +2624,7 @@ feesAccountingPayrollRouter.post(
       }
 
       const pettyCashAcc = await ensureCampusPettyCashAccount(ctx.organizationId, ctx.activeCampusId);
-      const replRef = `PCR-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`;
+      const replRef = `PCR-${todayPK().replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`;
       const cleanRemarks = String(remarks || 'Campus petty cash imprest top-up').trim();
 
       const updatedBalance = await db.transaction(async (tx) => {
@@ -2727,7 +2728,7 @@ feesAccountingPayrollRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = todayPK();
       const startDate =
         typeof req.query.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.startDate)
           ? req.query.startDate

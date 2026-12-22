@@ -5,6 +5,7 @@ import { PageHeader, StatusLabel, Modal, PrintSheetModal, KpiCard } from '../com
 import { GatewayCheckoutModal, type GatewayChallanTarget, type PakistaniGatewayProvider } from '../components/GatewayCheckoutModal';
 import { formatPKR, formatDateShort } from '../lib/formatters';
 import { useFormState } from '../lib/useFormState';
+import { todayPK, monthStartPK } from '../lib/today';
 
 interface ExtraFeeItem {
   description: string;
@@ -18,7 +19,7 @@ export const FeesModule: React.FC = () => {
   const [tab, setTab] = useState<'challans' | 'generator' | 'gateways' | 'payments' | 'structures' | 'defaulters' | 'late_fees'>('challans');
   const [filterStatus, setFilterStatus] = useState('all');
 
-  const [lateAsOfDate, setLateAsOfDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [lateAsOfDate, setLateAsOfDate] = useState(() => todayPK());
   const [latePreview, setLatePreview] = useState<any>(null);
   const [latePolicyForm, setLatePolicyForm] = useState({
     lateFeeGraceDays: 5,
@@ -47,8 +48,8 @@ export const FeesModule: React.FC = () => {
     classId: '',
     sectionId: '',
     studentId: '',
-    billingMonth: '2026-12-01',
-    dueDate: '2026-12-10',
+    billingMonth: monthStartPK(),
+    dueDate: todayPK(10),
     includeTransportFee: true,
     carryForwardArrears: false,
     skipAlreadyBilled: true,

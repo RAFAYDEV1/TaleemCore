@@ -4,6 +4,7 @@ import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal } from '../components/UiPrimitives';
 import { formatDateShort } from '../lib/formatters';
 import { useFormState } from '../lib/useFormState';
+import { todayPK } from '../lib/today';
 
 export const AcademicsModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify, refreshBootstrap } = useErp();
@@ -17,7 +18,7 @@ export const AcademicsModule: React.FC = () => {
   const [clsForm, setClsForm, resetClsForm] = useFormState({ name: '', code: '', numericOrder: '13', capacity: '40' });
   const [secForm, setSecForm, resetSecForm] = useFormState({ classId: '', name: 'Section C', capacity: '35' });
   const [allocForm, setAllocForm, resetAllocForm] = useFormState({ teacherId: '', sectionId: '', subjectId: '' });
-  const [evForm, setEvForm, resetEvForm] = useFormState({ title: '', eventType: 'event', startDate: '2026-12-01', isHoliday: false });
+  const [evForm, setEvForm, resetEvForm] = useFormState({ title: '', eventType: 'event', startDate: todayPK(), isHoliday: false });
 
   const load = useCallback(async () => {
     try {

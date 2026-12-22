@@ -21,6 +21,7 @@ import {
 } from '../../db/schema.ts';
 import { type ErpRequest, requirePermission } from '../rbac.ts';
 import { writeAuditLog, sanitizeCsvCell } from '../audit.ts';
+import { todayPK } from '../../lib/today.ts';
 
 export const admissionsStudentsRouter = Router();
 
@@ -252,7 +253,7 @@ admissionsStudentsRouter.post(
             dateOfBirth: app.dateOfBirth,
             bFormNumber: app.bFormNumber,
             previousSchool: app.previousSchool,
-            admissionDate: new Date().toISOString().slice(0, 10),
+            admissionDate: todayPK(),
             address: app.address,
             city: app.city,
             emergencyContact: app.guardianPhone,
@@ -303,7 +304,7 @@ admissionsStudentsRouter.post(
             classId: sec.classId,
             sectionId: sec.id,
             rollNumber: rollNo,
-            enrollmentDate: new Date().toISOString().slice(0, 10),
+            enrollmentDate: todayPK(),
             status: 'active',
             isCurrent: true,
           })
@@ -614,7 +615,7 @@ admissionsStudentsRouter.post(
             dateOfBirth: String(b.dateOfBirth || '2014-01-01'),
             bFormNumber: b.bFormNumber || null,
             bloodGroup: b.bloodGroup || null,
-            admissionDate: new Date().toISOString().slice(0, 10),
+            admissionDate: todayPK(),
             address: String(b.address || 'Lahore'),
             city: String(b.city || 'Lahore'),
             emergencyContact: String(b.guardianPhone).trim(),
@@ -665,7 +666,7 @@ admissionsStudentsRouter.post(
             classId: sec.classId,
             sectionId: sec.id,
             rollNumber: rollNo,
-            enrollmentDate: new Date().toISOString().slice(0, 10),
+            enrollmentDate: todayPK(),
             isCurrent: true,
           })
           .returning();
@@ -771,7 +772,7 @@ admissionsStudentsRouter.post(
 
       const record = {
         id: `disc-${Date.now()}`,
-        date: String(req.body.date || new Date().toISOString().slice(0, 10)),
+        date: String(req.body.date || todayPK()),
         severity: String(req.body.severity || 'minor'),
         title: String(req.body.title || 'Behavioral Note'),
         action: String(req.body.action || 'Counseling & Parent Intimation'),
@@ -825,7 +826,7 @@ admissionsStudentsRouter.post(
           tcNumber: tcNo,
           remarks: remarks || null,
           approvedBy: ctx.profileId,
-          eventDate: new Date().toISOString().slice(0, 10),
+          eventDate: todayPK(),
         });
 
         if (eventType === 'inter_campus_transfer' && toCampusId && toSectionId) {
@@ -946,7 +947,7 @@ admissionsStudentsRouter.post(
               classId: sec.classId,
               sectionId: sec.id,
               rollNumber: String(rollIdx).padStart(2, '0'),
-              enrollmentDate: new Date().toISOString().slice(0, 10),
+              enrollmentDate: todayPK(),
               status: 'active',
               isCurrent: true,
             })
@@ -961,7 +962,7 @@ admissionsStudentsRouter.post(
             fromAcademicYearId: ctx.activeAcademicYearId,
             toAcademicYearId: targetAcademicYearId,
             approvedBy: ctx.profileId,
-            eventDate: new Date().toISOString().slice(0, 10),
+            eventDate: todayPK(),
             remarks: `Promoted to section ${sec.name}`,
           });
           count++;
@@ -1027,7 +1028,7 @@ admissionsStudentsRouter.post(
               gender: String(r.gender || 'male').toLowerCase(),
               dateOfBirth: String(r.dateOfBirth || '2014-01-01'),
               bFormNumber: r.bFormNumber ? String(r.bFormNumber) : null,
-              admissionDate: new Date().toISOString().slice(0, 10),
+              admissionDate: todayPK(),
               address: String(r.address || 'Lahore'),
               city: String(r.city || 'Lahore'),
               emergencyContact: String(r.guardianPhone || '0300-0000000'),
@@ -1059,7 +1060,7 @@ admissionsStudentsRouter.post(
             classId: sec.classId,
             sectionId: sec.id,
             rollNumber: String(rollSeq).padStart(2, '0'),
-            enrollmentDate: new Date().toISOString().slice(0, 10),
+            enrollmentDate: todayPK(),
             isCurrent: true,
           });
           inserted++;

@@ -4,6 +4,7 @@ import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, PrintSheetModal, KpiCard } from '../components/UiPrimitives';
 import { formatPKR, formatDateShort, DAY_NAMES } from '../lib/formatters';
 import { useFormState } from '../lib/useFormState';
+import { todayPK, monthStartPK } from '../lib/today';
 
 // ============================================================================
 // TIMETABLE MODULE (CONFLICT-PREVENTED)
@@ -284,7 +285,7 @@ export const PayrollModule: React.FC = () => {
   const { apiFetch, activeCampusId, bootstrap, can, notify } = useErp();
   const [data, setData] = useState<any>(null);
   const [selectedRunId, setSelectedRunId] = useState('');
-  const [monthInput, setMonthInput] = useState('2026-11-01');
+  const [monthInput, setMonthInput] = useState(() => monthStartPK());
   const [printSlip, setPrintSlip] = useState<any | null>(null);
 
   const load = useCallback(async () => {
@@ -421,7 +422,7 @@ export const AccountingModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify, setActiveModule } = useErp();
   const [data, setData] = useState<any>(null);
   const [expOpen, setExpOpen] = useState(false);
-  const [expForm, setExpForm, resetExpForm] = useFormState({ title: '', category: 'Utilities', amount: '', expenseDate: '2026-11-14', vendorId: '', accountId: '' });
+  const [expForm, setExpForm, resetExpForm] = useFormState({ title: '', category: 'Utilities', amount: '', expenseDate: todayPK(), vendorId: '', accountId: '' });
 
   const load = useCallback(async () => {
     try {
