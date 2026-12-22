@@ -715,7 +715,7 @@ academicsAttendanceTimetableRouter.patch(
             await tx
               .update(studentMarks)
               .set({ obtainedMarks: val.toFixed(2), updatedAt: new Date() })
-              .where(eq(studentMarks.id, corr.targetId));
+              .where(and(eq(studentMarks.id, corr.targetId), eq(studentMarks.organizationId, ctx.organizationId)));
           }
         }
 
