@@ -18,3 +18,25 @@ export function todayPeriods<T extends { dayOfWeek: number; periodCode: unknown 
     .filter((r) => r.dayOfWeek === now.getDay())
     .sort((a, b) => String(a.periodCode).localeCompare(String(b.periodCode), undefined, { numeric: true }));
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "2027-01-05" (or a timestamp) as "5 Jan 2027". Uses the date as written, so time zones cannot move it. */
+export function formatDate(value: unknown) {
+  if (!value) return '—';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  return match ? `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]} ${match[1]}` : String(value);
+}
+
+export function formatTime(ms: number) {
+  const d = new Date(ms);
+  return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'am' : 'pm'}`;
+}
+
+export const toIsoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const fromIsoDate = (iso: string) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
+export const isEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());

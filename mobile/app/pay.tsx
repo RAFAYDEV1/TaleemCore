@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { api } from '../src/client';
 import { usePortal } from '../src/portal';
 import { queryClient } from '../src/query';
-import { Button, Card, Field, Notice, pkr, Screen, styles } from '../src/ui';
+import { Button, Card, Field, Notice, Page, pkr, styles, Text, useToast } from '../src/ui';
 
 const PROVIDERS = [
   { id: 'jazzcash', label: 'JazzCash', flag: 'jazzcashEnabled' },
@@ -22,6 +22,7 @@ export default function Pay() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [paid, setPaid] = useState(false);
+  const toast = useToast();
   const wallet = provider === 'jazzcash' || provider === 'easypaisa';
 
   async function run(action: () => Promise<void>) {
@@ -47,10 +48,15 @@ export default function Pay() {
     run(async () => {
       await api('/fees/gateway/confirm', { method: 'POST', body: { checkoutToken: token, mpinOrOtp: pin } });
       setPaid(true);
+      toast('Payment received');
     });
 
   return (
-    <Screen title={pkr(amount)} subtitle={`Paying ${title}`}>
+    <Page>
+      <Card>
+        <Text style={styles.muted}>Paying {title}</Text>
+        <Text style={{ fontSize: 32, fontWeight: '700' }}>{pkr(amount)}</Text>
+      </Card>
       {paid ? (
         <Notice tone="ok" text="Payment received." />
       ) : (
@@ -61,7 +67,7 @@ export default function Pay() {
             ))}
           </View>
           {wallet && !token ? <Field label="Mobile account number" value={mobileNumber} onChangeText={setMobileNumber} keyboardType="phone-pad" /> : null}
-          {wallet && token ? <Field label="MPIN / OTP" value={pin} onChangeText={setPin} keyboardType="number-pad" secureTextEntry maxLength={6} /> : null}
+          {wallet && token ? <Field label="MPIN / OTP" value={pin} onChangeText={setPin} keyboardType="number-pad" secureTextEntry maxLength={6} error={pin && pin.length < 4 ? 'Enter at least 4 digits.' : undefined} /> : null}
           {!token ? (
             <Button title="Continue" disabled={busy || !provider || (wallet && !mobileNumber)} onPress={start} />
           ) : (
@@ -71,6 +77,6 @@ export default function Pay() {
       )}
       {notice ? <Notice tone="danger" text={notice} /> : null}
       <Button title={paid ? 'Done' : 'Cancel'} kind="plain" onPress={() => router.back()} />
-    </Screen>
+    </Page>
   );
 }
