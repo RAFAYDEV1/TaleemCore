@@ -7,6 +7,15 @@ import { auth } from './firebase';
 import { isEmail } from './format';
 import { Button, Card, colors, Field, InputRef, Notice, styles, Text } from './ui';
 
+const WRONG = 'Wrong email or password.';
+const SIGN_IN_ERRORS: Record<string, string> = {
+  'auth/invalid-credential': WRONG,
+  'auth/wrong-password': WRONG,
+  'auth/user-not-found': WRONG,
+  'auth/invalid-email': 'Enter a valid email address.',
+  'auth/too-many-requests': 'Too many attempts. Wait a few minutes, then try again.',
+};
+
 export default function SignIn() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -24,7 +33,7 @@ export default function SignIn() {
       await action();
       if (done) setNotice({ tone: 'ok', text: done });
     } catch (err: any) {
-      setNotice({ tone: 'danger', text: err.code === 'auth/invalid-credential' ? 'Wrong email or password.' : 'Could not sign in. Check your connection and try again.' });
+      setNotice({ tone: 'danger', text: SIGN_IN_ERRORS[err.code] ?? 'Could not sign in. Check your connection and try again.' });
     } finally {
       setBusy(false);
     }

@@ -7,7 +7,7 @@ import express from 'express';
 import { eq } from 'drizzle-orm';
 import { db, pool } from '../src/db/index.ts';
 import {
-  organizations, campuses, academicYears, students, sections, subjects, employees, assignments, assignmentSubmissions, quizzes, quizAttempts,
+  organizations, campuses, academicYears, students, studentEnrollments, sections, subjects, employees, assignments, assignmentSubmissions, quizzes, quizAttempts,
 } from '../src/db/schema.ts';
 import { examsLmsRouter } from '../src/server/routes/exams-lms.ts';
 
@@ -24,16 +24,18 @@ let server: any;
 before(async () => {
   if (skip) return;
   const [campus] = await db.select().from(campuses).where(eq(campuses.organizationId, org.id)).limit(1);
-  const [year] = await db.select().from(academicYears).where(eq(academicYears.organizationId, org.id)).limit(1);
-  const [section] = await db.select().from(sections).where(eq(sections.organizationId, org.id)).limit(1);
+  kids = await db.select().from(students).where(eq(students.organizationId, org.id)).limit(2);
+  // Homework goes to the student's own section, so use the one they are enrolled in.
+  const [enrolled] = await db.select().from(studentEnrollments).where(eq(studentEnrollments.studentId, kids[0].id)).limit(1);
+  const [year] = await db.select().from(academicYears).where(eq(academicYears.id, enrolled.academicYearId));
+  const [section] = await db.select().from(sections).where(eq(sections.id, enrolled.sectionId));
   const [subject] = await db.select().from(subjects).where(eq(subjects.organizationId, org.id)).limit(1);
   const [teacher] = await db.select().from(employees).where(eq(employees.organizationId, org.id)).limit(1);
-  kids = await db.select().from(students).where(eq(students.organizationId, org.id)).limit(2);
   const common = { organizationId: org.id, campusId: campus.id, sectionId: section.id, subjectId: subject.id, teacherId: teacher.id, title: 'authz test' };
   [{ id: assignmentId }] = await db.insert(assignments).values({ ...common, academicYearId: year.id, dueAt: new Date() }).returning();
   [{ id: quizId }] = await db.insert(quizzes).values({ ...common, questions: [] }).returning();
 
-  const ctx = (permissions: string[], linkedStudentId: string | null, organizationId = org.id) => ({ organizationId, permissions, linkedStudentId });
+  const ctx = (permissions: string[], linkedStudentId: string | null, organizationId = org.id) => ({ organizationId, permissions, linkedStudentId, activeAcademicYearId: year.id });
   ctxs.student = ctx(['student_portal.view', 'lms.submit'], kids[0].id);
   ctxs.teacher = ctx(['lms.view', 'lms.manage'], null);
   ctxs.parent = ctx(['parent_portal.view'], null);

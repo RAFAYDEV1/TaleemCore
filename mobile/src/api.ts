@@ -1,10 +1,12 @@
 export class ApiError extends Error {
   status: number;
   requestId?: string;
-  constructor(status: number, message: string, requestId?: string) {
+  code?: string;
+  constructor(status: number, message: string, requestId?: string, code?: string) {
     super(message);
     this.status = status;
     this.requestId = requestId;
+    this.code = code;
   }
 }
 
@@ -38,6 +40,6 @@ export function createApi(deps: {
       signedOut = true;
       deps.onUnauthorized();
     }
-    throw new ApiError(res.status, data?.error || `Request failed (${res.status})`, res.headers.get('X-Request-Id') ?? undefined);
+    throw new ApiError(res.status, data?.error || `Request failed (${res.status})`, res.headers.get('X-Request-Id') ?? undefined, data?.code);
   };
 }

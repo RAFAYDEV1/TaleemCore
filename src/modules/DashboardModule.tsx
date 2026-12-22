@@ -65,7 +65,11 @@ export const DashboardModule: React.FC = () => {
     );
   }
 
+  // The server sends null for what this role may not see, and for attendance that was never marked.
   const { kpis, charts, recentAnnouncements, pendingApprovals } = data;
+  const leaves = pendingApprovals?.leaves;
+  const corrections = pendingApprovals?.corrections;
+  const pct = (rate: number | null) => (rate == null ? '—' : `${rate}%`);
 
   return (
     <div className="space-y-6">
@@ -98,7 +102,7 @@ export const DashboardModule: React.FC = () => {
         }
       />
 
-      {/* 8 KPI Cards */}
+      {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard
           label="Active Students"
@@ -114,45 +118,55 @@ export const DashboardModule: React.FC = () => {
         />
         <KpiCard
           label="Student Attendance"
-          value={`${kpis.studentAttendanceRate}%`}
-          hint={`Staff attendance: ${kpis.staffAttendanceRate}%`}
+          value={pct(kpis.studentAttendanceRate)}
+          hint={`Staff attendance: ${pct(kpis.staffAttendanceRate)}`}
           icon={<CalendarCheck className="w-4 h-4" />}
         />
-        <KpiCard
-          label="Fee Collected"
-          value={formatPKR(kpis.totalCollected)}
-          hint="Verified receipts posted"
-          icon={<Wallet className="w-4 h-4" />}
-        />
-        <KpiCard
-          label="Pending Fee Receivables"
-          value={formatPKR(kpis.pendingFees)}
-          hint="Unpaid, partial & overdue challans"
-          icon={<AlertTriangle className="w-4 h-4" />}
-        />
-        <KpiCard
-          label="Operating Expenses Paid"
-          value={formatPKR(kpis.totalExpensePaid)}
-          hint="Approved & settled vouchers"
-          icon={<TrendingDown className="w-4 h-4" />}
-        />
-        <KpiCard
-          label="Admission Pipeline"
-          value={kpis.pendingAdmissions}
-          hint="Active inquiries & applications"
-          icon={<UserPlus className="w-4 h-4" />}
-        />
-        <KpiCard
-          label="Pending Approvals"
-          value={kpis.pendingApprovals}
-          hint="Leaves & correction requests"
-          icon={<CheckSquare className="w-4 h-4" />}
-        />
+        {kpis.totalCollected != null && (
+          <KpiCard
+            label="Fee Collected"
+            value={formatPKR(kpis.totalCollected)}
+            hint="Verified receipts posted"
+            icon={<Wallet className="w-4 h-4" />}
+          />
+        )}
+        {kpis.pendingFees != null && (
+          <KpiCard
+            label="Pending Fee Receivables"
+            value={formatPKR(kpis.pendingFees)}
+            hint="Unpaid, partial & overdue challans"
+            icon={<AlertTriangle className="w-4 h-4" />}
+          />
+        )}
+        {kpis.totalExpensePaid != null && (
+          <KpiCard
+            label="Operating Expenses Paid"
+            value={formatPKR(kpis.totalExpensePaid)}
+            hint="Approved & settled vouchers"
+            icon={<TrendingDown className="w-4 h-4" />}
+          />
+        )}
+        {kpis.pendingAdmissions != null && (
+          <KpiCard
+            label="Admission Pipeline"
+            value={kpis.pendingAdmissions}
+            hint="Active inquiries & applications"
+            icon={<UserPlus className="w-4 h-4" />}
+          />
+        )}
+        {kpis.pendingApprovals != null && (
+          <KpiCard
+            label="Pending Approvals"
+            value={kpis.pendingApprovals}
+            hint="Leaves, corrections, expenses & admissions"
+            icon={<CheckSquare className="w-4 h-4" />}
+          />
+        )}
       </div>
 
       {/* Charts Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
+        {charts.monthlyFeeChart && <div className="bg-white border border-slate-200 rounded-lg p-5">
           <h3 className="text-sm font-semibold text-slate-900 mb-4">Monthly Fee Collection vs Pending (PKR)</h3>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
@@ -166,7 +180,7 @@ export const DashboardModule: React.FC = () => {
               </BarChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </div>}
 
         <div className="bg-white border border-slate-200 rounded-lg p-5">
           <h3 className="text-sm font-semibold text-slate-900 mb-4">Daily Student Attendance Trend (%)</h3>
@@ -199,9 +213,9 @@ export const DashboardModule: React.FC = () => {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <h3 className="text-sm font-semibold text-slate-900 mb-4">Fee Collection Channels &amp; Gender Split</h3>
+          <h3 className="text-sm font-semibold text-slate-900 mb-4">{charts.paymentByMethod ? 'Fee Collection Channels & Gender Split' : 'Gender Split'}</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 h-64">
-            <ResponsiveContainer width="100%" height="100%">
+            {charts.paymentByMethod && <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie data={charts.paymentByMethod} dataKey="amount" nameKey="name" cx="50%" cy="50%" outerRadius={72} label={false}>
                   {charts.paymentByMethod.map((_: any, i: number) => (
@@ -210,10 +224,10 @@ export const DashboardModule: React.FC = () => {
                 </Pie>
                 <Tooltip formatter={(v: any) => formatPKR(v)} />
               </PieChart>
-            </ResponsiveContainer>
+            </ResponsiveContainer>}
             <div className="flex flex-col justify-center space-y-2 text-xs">
-              <div className="font-semibold text-slate-700 mb-1">Payment Channels</div>
-              {charts.paymentByMethod.map((m: any, i: number) => (
+              {charts.paymentByMethod && <div className="font-semibold text-slate-700 mb-1">Payment Channels</div>}
+              {charts.paymentByMethod?.map((m: any, i: number) => (
                 <div key={m.name} className="flex items-center justify-between">
                   <span className="flex items-center gap-2 text-slate-600">
                     <span className="w-2.5 h-2.5 rounded-sm" style={{ background: CHART_COLORS[i % CHART_COLORS.length] }} />
@@ -236,7 +250,7 @@ export const DashboardModule: React.FC = () => {
 
       {/* Bottom Action & Announcements Panels */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
+        {(leaves || corrections) && <div className="bg-white border border-slate-200 rounded-lg p-5">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-semibold text-slate-900">Pending Leave &amp; Correction Approvals</h3>
             {can('attendance.view') && (
@@ -248,15 +262,15 @@ export const DashboardModule: React.FC = () => {
               </button>
             )}
           </div>
-          {pendingApprovals.leaves.length === 0 && pendingApprovals.corrections.length === 0 ? (
+          {!leaves?.length && !corrections?.length ? (
             <p className="text-sm text-slate-500">All leave and correction requests are up to date.</p>
           ) : (
             <div className="divide-y divide-slate-100">
-              {pendingApprovals.leaves.map((lv: any) => (
+              {leaves?.map((lv: any) => (
                 <div key={lv.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                   <div>
                     <div className="font-semibold text-slate-800">
-                      {lv.applicantType === 'student' ? 'Student Leave' : 'Staff Leave'} · {lv.leaveType}
+                      {lv.applicantName || 'Unknown'} · {lv.applicantType === 'student' ? 'Student Leave' : 'Staff Leave'} · {lv.leaveType}
                     </div>
                     <div className="text-slate-500">
                       {formatDateShort(lv.startDate)} – {formatDateShort(lv.endDate)} · {lv.reason}
@@ -265,7 +279,7 @@ export const DashboardModule: React.FC = () => {
                   <StatusLabel status={lv.status} />
                 </div>
               ))}
-              {pendingApprovals.corrections.map((cr: any) => (
+              {corrections?.map((cr: any) => (
                 <div key={cr.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                   <div>
                     <div className="font-semibold text-slate-800">{cr.targetLabel}</div>
@@ -278,7 +292,7 @@ export const DashboardModule: React.FC = () => {
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         <div className="bg-white border border-slate-200 rounded-lg p-5">
           <div className="flex items-center justify-between mb-3">

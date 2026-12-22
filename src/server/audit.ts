@@ -1,3 +1,4 @@
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { auditLogs } from '../db/schema.ts';
 
@@ -13,6 +14,10 @@ export interface AuditEntry {
   previousValues?: Record<string, unknown> | null;
   newValues?: Record<string, unknown> | null;
 }
+
+/** The log rows a user may read: the whole school's, or only their campuses'. */
+export const auditScope = (ctx: { organizationId: string; orgWideAccess: boolean; campusAccessIds: string[] }) =>
+  and(eq(auditLogs.organizationId, ctx.organizationId), ctx.orgWideAccess ? undefined : inArray(auditLogs.campusId, ctx.campusAccessIds));
 
 export async function writeAuditLog(entry: AuditEntry): Promise<void> {
   try {

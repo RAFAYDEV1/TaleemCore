@@ -21,7 +21,7 @@ export default function Attendance() {
             {summary.isLowAttendance ? <Notice tone="danger" text={`Below the school minimum of ${summary.threshold}%.`} /> : null}
           </Card>
           <View style={styles.wrap}>
-            <Stat icon="checkmark-circle-outline" tone="ok" label="Present" value={summary.presentDays} />
+            <Stat icon="checkmark-circle-outline" tone="ok" label="Present" value={summary.presentDays - summary.lateDays} />
             <Stat icon="time-outline" tone="warn" label="Late" value={summary.lateDays} />
             <Stat icon="close-circle-outline" tone="danger" label="Absent" value={summary.absentDays} />
           </View>

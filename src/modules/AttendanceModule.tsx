@@ -16,11 +16,18 @@ const WEEKDAYS = [
   { id: 0, label: 'Sun' },
 ];
 
-export const AttendanceModule: React.FC = () => {
+const AttendanceScreen: React.FC = () => {
   const { apiFetch, activeCampusId, bootstrap, can, notify, refreshBootstrap } = useErp();
   const [tab, setTab] = useState<'students' | 'staff' | 'kiosk' | 'config' | 'leaves' | 'corrections'>('students');
   const [dateStr, setDateStr] = useState(() => todayPK());
-  const campusSections = (bootstrap?.sections || []).filter((s) => s.campusId === activeCampusId);
+  const canMarkStaff = can('staff.manage') || can('attendance.approve');
+  const ownEmployeeId = bootstrap?.user.linkedEmployeeId || '';
+  const isTeacher = bootstrap?.user.effectiveRole === 'teacher';
+  // A teacher keeps the register of assigned sections and their own class only; null while these load.
+  const [assignedIds, setAssignedIds] = useState<string[] | null>(isTeacher ? null : []);
+  const campusSections = (bootstrap?.sections || []).filter(
+    (s) => s.campusId === activeCampusId && (!isTeacher || assignedIds?.includes(s.id) || (!!ownEmployeeId && s.classTeacherId === ownEmployeeId)),
+  );
   const classMap = Object.fromEntries((bootstrap?.classes || []).map((c) => [c.id, c.name]));
   const sectionMap = Object.fromEntries((bootstrap?.sections || []).map((s) => [s.id, s.name]));
 
@@ -48,32 +55,54 @@ export const AttendanceModule: React.FC = () => {
   const [lowAlerts, setLowAlerts] = useState<any[]>([]);
   const [sampleCodes, setSampleCodes] = useState<Array<{ code: string; label: string }>>([]);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   // Kiosk Check-In State
   const [kioskCode, setKioskCode] = useState('');
-  const [kioskTime, setKioskTime] = useState('') // empty = the time of the scan;
+  const [kioskTime, setKioskTime] = useState(''); // empty = the time of the scan
+  const [kioskDate, setKioskDate] = useState(''); // empty = the day of the scan
   const [kioskCheckingIn, setKioskCheckingIn] = useState(false);
   const [kioskLogs, setKioskLogs] = useState<any[]>([]);
 
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [leaveForm, setLeaveForm, resetLeaveForm] = useFormState({
-    applicantType: 'student',
+    applicantType: ownEmployeeId ? 'employee' : 'student',
+    studentId: '',
+    employeeId: ownEmployeeId,
     leaveType: 'medical',
     startDate: todayPK(),
     endDate: todayPK(1),
     reason: '',
   });
 
+  const [campusStudents, setCampusStudents] = useState<any[]>([]);
+  const [corrTarget, setCorrTarget] = useState<any | null>(null);
+  const [corrForm, setCorrForm, resetCorrForm] = useFormState({ requestedValue: '', reason: '' });
+
+  useEffect(() => {
+    // Everyone on this campus, for the leave form and the names in the leave list.
+    apiFetch('/api/attendance/students')
+      .then((res) => setCampusStudents(res.roster || []))
+      .catch((err: any) => notify(err.message, 'error'));
+    if (!isTeacher) return;
+    apiFetch('/api/academics/overview')
+      .then((res) => setAssignedIds(res.teacherAssignments.filter((a: any) => a.teacherId === ownEmployeeId).map((a: any) => a.sectionId)))
+      .catch((err: any) => {
+        setAssignedIds([]);
+        notify(err.message, 'error');
+      });
+  }, []);
+
   const loadRoster = useCallback(async () => {
     try {
       const targetSec = sectionId || campusSections[0]?.id || '';
       const [sRes, stRes, wfRes, cfgRes] = await Promise.all([
-        apiFetch(`/api/attendance/students?date=${dateStr}&sectionId=${targetSec}`),
+        targetSec ? apiFetch(`/api/attendance/students?date=${dateStr}&sectionId=${targetSec}`) : { roster: [] },
         apiFetch(`/api/attendance/staff?date=${dateStr}`),
         apiFetch('/api/attendance/workflows'),
         apiFetch('/api/attendance/config'),
       ]);
-      setStuRoster(sRes.roster || []);
+      setStuRoster((sRes.roster || []).map((r: any) => ({ ...r, savedStatus: r.status })));
       setStaffRoster(stRes.roster || []);
       setLeaves(wfRes.leaves || []);
       setCorrections(wfRes.corrections || []);
@@ -86,14 +115,14 @@ export const AttendanceModule: React.FC = () => {
   }, [apiFetch, dateStr, sectionId, campusSections, notify]);
 
   useEffect(() => {
-    loadRoster();
-  }, [dateStr, sectionId, activeCampusId]);
+    if (assignedIds) loadRoster();
+  }, [dateStr, sectionId, activeCampusId, assignedIds]);
 
-  const markAllStudents = (status: string) => {
-    setStuRoster((prev) => prev.map((r) => ({ ...r, status })));
-  };
+  // Someone on approved leave stays on leave.
+  const markAllPresent = (prev: any[]) => prev.map((r) => (r.status === 'leave' ? r : { ...r, status: 'present' }));
 
   const handleSaveStudentAtt = async () => {
+    setSaving(true);
     try {
       const res = await apiFetch('/api/attendance/students/bulk', {
         method: 'POST',
@@ -104,10 +133,13 @@ export const AttendanceModule: React.FC = () => {
       await loadRoster();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleSaveStaffAtt = async () => {
+    setSaving(true);
     try {
       await apiFetch('/api/attendance/staff/bulk', {
         method: 'POST',
@@ -117,6 +149,8 @@ export const AttendanceModule: React.FC = () => {
       await loadRoster();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -129,7 +163,7 @@ export const AttendanceModule: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({
           code: kioskCode.trim(),
-          date: dateStr,
+          ...(kioskDate ? { date: kioskDate } : {}),
           checkInTime: kioskTime || timePK(),
         }),
       });
@@ -176,37 +210,80 @@ export const AttendanceModule: React.FC = () => {
   };
 
   const handleLeaveAction = async (id: string, status: 'approved' | 'rejected') => {
+    setSaving(true);
     try {
       await apiFetch(`/api/attendance/leaves/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
       notify(`Leave ${status}.`);
       await loadRoster();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleCorrectionAction = async (id: string, status: 'approved' | 'rejected') => {
+    setSaving(true);
     try {
       await apiFetch(`/api/attendance/corrections/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
       notify(`Correction request ${status}.`);
       await loadRoster();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleSubmitLeave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     try {
-      await apiFetch('/api/attendance/leaves', { method: 'POST', body: JSON.stringify(leaveForm) });
+      const { studentId, employeeId, ...leave } = leaveForm;
+      await apiFetch('/api/attendance/leaves', {
+        method: 'POST',
+        body: JSON.stringify({ ...leave, ...(leave.applicantType === 'student' ? { studentId } : { employeeId }) }),
+      });
       notify('Leave application submitted.');
       setLeaveOpen(false);
       await loadRoster();
       resetLeaveForm();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
+
+  const handleSubmitCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await apiFetch('/api/attendance/corrections', {
+        method: 'POST',
+        body: JSON.stringify({
+          correctionType: 'student_attendance',
+          targetId: corrTarget.recordId,
+          targetLabel: `${corrTarget.fullName} (${dateStr})`,
+          previousValue: corrTarget.savedStatus,
+          ...corrForm,
+        }),
+      });
+      notify('Correction request sent for approval.');
+      setCorrTarget(null);
+      await loadRoster();
+      resetCorrForm();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const leaveName = (lv: any) =>
+    campusStudents.find((s) => s.studentId === lv.studentId)?.fullName ||
+    staffRoster.find((s) => s.employeeId === lv.employeeId)?.fullName ||
+    lv.applicantType;
 
   return (
     <div className="space-y-6">
@@ -321,14 +398,15 @@ export const AttendanceModule: React.FC = () => {
             {can('attendance.mark') && (
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => markAllStudents('present')}
+                  onClick={() => setStuRoster(markAllPresent)}
                   className="px-3 py-1.5 text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 rounded cursor-pointer"
                 >
                   Mark All Present
                 </button>
                 <button
                   onClick={handleSaveStudentAtt}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-indigo-800 text-white rounded cursor-pointer"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-indigo-800 text-white rounded cursor-pointer disabled:opacity-60"
                 >
                   <Save className="w-3.5 h-3.5" />
                   Save Attendance
@@ -386,6 +464,11 @@ export const AttendanceModule: React.FC = () => {
                       placeholder="Optional note"
                       className="border border-slate-200 rounded px-2 py-1 w-full max-w-[200px]"
                     />
+                    {row.recordId && can('attendance.mark') && (
+                      <button onClick={() => setCorrTarget(row)} className="ml-2 text-indigo-800 hover:underline whitespace-nowrap cursor-pointer">
+                        Request correction
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -398,10 +481,18 @@ export const AttendanceModule: React.FC = () => {
         <div className="bg-white border border-slate-200 rounded-lg">
           <div className="p-4 border-b border-slate-200 flex justify-between items-center">
             <input type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value)} className="text-xs border border-slate-200 rounded px-2.5 py-1.5 font-mono" />
-            {can('attendance.mark') && (
-              <button onClick={handleSaveStaffAtt} className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-indigo-800 text-white text-xs font-semibold rounded cursor-pointer">
-                <Save className="w-3.5 h-3.5" /> Save Staff Attendance
-              </button>
+            {canMarkStaff && (
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setStaffRoster(markAllPresent)}
+                  className="px-3 py-1.5 text-xs bg-emerald-50 text-emerald-800 border border-emerald-200 rounded cursor-pointer"
+                >
+                  Mark All Present
+                </button>
+                <button onClick={handleSaveStaffAtt} disabled={saving} className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-indigo-800 text-white text-xs font-semibold rounded cursor-pointer disabled:opacity-60">
+                  <Save className="w-3.5 h-3.5" /> Save Staff Attendance
+                </button>
+              </div>
             )}
           </div>
           <table className="w-full text-left text-xs">
@@ -418,11 +509,12 @@ export const AttendanceModule: React.FC = () => {
                   <td className="py-2.5 px-4 text-slate-600">{r.designation}</td>
                   <td className="py-2.5 px-4">
                     <select
-                      disabled={!can('attendance.mark')}
-                      value={r.status === 'unmarked' ? 'present' : r.status}
+                      disabled={!canMarkStaff}
+                      value={r.status}
                       onChange={(e) => setStaffRoster((prev) => prev.map((x, i) => (i === idx ? { ...x, status: e.target.value } : x)))}
                       className="border border-slate-200 rounded px-2 py-1"
                     >
+                      {r.status === 'unmarked' && <option value="unmarked">Not marked</option>}
                       <option value="present">Present</option><option value="late">Late</option><option value="absent">Absent</option><option value="leave">Leave</option>
                     </select>
                   </td>
@@ -454,11 +546,11 @@ export const AttendanceModule: React.FC = () => {
             <form onSubmit={handleKioskCheckIn} className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Attendance Date</label>
+                  <label className="block font-medium text-slate-700 mb-1">Attendance Date (empty = today)</label>
                   <input
                     type="date"
-                    value={dateStr}
-                    onChange={(e) => setDateStr(e.target.value)}
+                    value={kioskDate}
+                    onChange={(e) => setKioskDate(e.target.value)}
                     className="w-full border border-slate-200 rounded px-2.5 py-2 font-mono"
                   />
                 </div>
@@ -518,7 +610,7 @@ export const AttendanceModule: React.FC = () => {
             <div className="p-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">Recent Kiosk Check-In Feed</h3>
-                <p className="text-xs text-slate-500">Real-time attendance punches written to PostgreSQL ({dateStr})</p>
+                <p className="text-xs text-slate-500">Real-time attendance punches written to PostgreSQL ({kioskDate || 'today'})</p>
               </div>
             </div>
             {kioskLogs.length === 0 ? (
@@ -780,7 +872,7 @@ export const AttendanceModule: React.FC = () => {
           {leaves.map((lv) => (
             <div key={lv.id} className="p-4 flex items-center justify-between gap-4 text-xs">
               <div>
-                <div className="font-semibold text-slate-900 capitalize">{lv.applicantType} · {lv.leaveType} Leave</div>
+                <div className="font-semibold text-slate-900 capitalize">{leaveName(lv)} · {lv.leaveType} Leave</div>
                 <div className="text-slate-500 font-mono mt-0.5">{formatDateShort(lv.startDate)} → {formatDateShort(lv.endDate)}</div>
                 <div className="text-slate-700 mt-1">{lv.reason}</div>
               </div>
@@ -788,8 +880,8 @@ export const AttendanceModule: React.FC = () => {
                 <StatusLabel status={lv.status} />
                 {lv.status === 'pending' && can('attendance.approve') && (
                   <>
-                    <button onClick={() => handleLeaveAction(lv.id, 'approved')} className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"><CheckCircle className="w-4 h-4" /></button>
-                    <button onClick={() => handleLeaveAction(lv.id, 'rejected')} className="p-1.5 text-rose-700 hover:bg-rose-50 rounded cursor-pointer"><XCircle className="w-4 h-4" /></button>
+                    <button onClick={() => handleLeaveAction(lv.id, 'approved')} disabled={saving} className="disabled:opacity-60 p-1.5 text-emerald-700 hover:bg-emerald-50 rounded cursor-pointer"><CheckCircle className="w-4 h-4" /></button>
+                    <button onClick={() => handleLeaveAction(lv.id, 'rejected')} disabled={saving} className="disabled:opacity-60 p-1.5 text-rose-700 hover:bg-rose-50 rounded cursor-pointer"><XCircle className="w-4 h-4" /></button>
                   </>
                 )}
               </div>
@@ -811,8 +903,8 @@ export const AttendanceModule: React.FC = () => {
                 <StatusLabel status={cr.status} />
                 {cr.status === 'pending' && can('attendance.approve') && (
                   <>
-                    <button onClick={() => handleCorrectionAction(cr.id, 'approved')} className="px-2.5 py-1 bg-emerald-700 text-white rounded cursor-pointer">Approve</button>
-                    <button onClick={() => handleCorrectionAction(cr.id, 'rejected')} className="px-2.5 py-1 border border-slate-200 rounded cursor-pointer">Reject</button>
+                    <button onClick={() => handleCorrectionAction(cr.id, 'approved')} disabled={saving} className="disabled:opacity-60 px-2.5 py-1 bg-emerald-700 text-white rounded cursor-pointer">Approve</button>
+                    <button onClick={() => handleCorrectionAction(cr.id, 'rejected')} disabled={saving} className="disabled:opacity-60 px-2.5 py-1 border border-slate-200 rounded cursor-pointer">Reject</button>
                   </>
                 )}
               </div>
@@ -826,17 +918,50 @@ export const AttendanceModule: React.FC = () => {
           <select value={leaveForm.applicantType} onChange={(e) => setLeaveForm({ ...leaveForm, applicantType: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
             <option value="student">Student Leave</option><option value="employee">Staff / Faculty Leave</option>
           </select>
+          {leaveForm.applicantType === 'student' ? (
+            <select required aria-label="Student" value={leaveForm.studentId} onChange={(e) => setLeaveForm({ ...leaveForm, studentId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+              <option value="">Select student...</option>
+              {campusStudents.map((s) => <option key={s.studentId} value={s.studentId}>{s.fullName} ({s.admissionNumber})</option>)}
+            </select>
+          ) : (
+            <select required aria-label="Staff member" value={leaveForm.employeeId} onChange={(e) => setLeaveForm({ ...leaveForm, employeeId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+              <option value="">Select staff member...</option>
+              {staffRoster.map((s) => <option key={s.employeeId} value={s.employeeId}>{s.fullName} ({s.employeeCode})</option>)}
+            </select>
+          )}
           <select value={leaveForm.leaveType} onChange={(e) => setLeaveForm({ ...leaveForm, leaveType: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
             <option value="medical">Medical</option><option value="casual">Casual</option><option value="annual">Annual</option>
           </select>
           <div className="grid grid-cols-2 gap-2">
-            <input type="date" value={leaveForm.startDate} onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })} className="border border-slate-200 rounded px-3 py-2" />
-            <input type="date" value={leaveForm.endDate} onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })} className="border border-slate-200 rounded px-3 py-2" />
+            <input type="date" required value={leaveForm.startDate} onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })} className="border border-slate-200 rounded px-3 py-2" />
+            <input type="date" required min={leaveForm.startDate} value={leaveForm.endDate} onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })} className="border border-slate-200 rounded px-3 py-2" />
           </div>
           <textarea required placeholder="Reason for leave..." value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" rows={3} />
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Submit</button></div>
+          <div className="flex justify-end"><button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded disabled:opacity-60">Submit</button></div>
         </form>
+      </Modal>
+
+      <Modal open={!!corrTarget} onClose={() => setCorrTarget(null)} title="Request Attendance Correction">
+        {corrTarget && (
+          <form onSubmit={handleSubmitCorrection} className="space-y-3 text-xs">
+            <p className="text-slate-600">
+              {corrTarget.fullName} on {formatDateShort(dateStr)} is recorded as <strong className="capitalize">{corrTarget.savedStatus}</strong>.
+            </p>
+            <select required aria-label="Correct status" value={corrForm.requestedValue} onChange={(e) => setCorrForm({ ...corrForm, requestedValue: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+              <option value="">Correct status...</option>
+              {['present', 'absent', 'late', 'leave'].filter((st) => st !== corrTarget.savedStatus).map((st) => <option key={st} value={st}>{st.charAt(0).toUpperCase() + st.slice(1)}</option>)}
+            </select>
+            <textarea required placeholder="Reason for the correction..." value={corrForm.reason} onChange={(e) => setCorrForm({ ...corrForm, reason: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" rows={3} />
+            <div className="flex justify-end"><button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded disabled:opacity-60">Send Request</button></div>
+          </form>
+        )}
       </Modal>
     </div>
   );
+};
+
+/** A new campus or academic year starts the screen afresh, so no form keeps a class or section of the old one. */
+export const AttendanceModule: React.FC = () => {
+  const { activeCampusId, activeAcademicYearId } = useErp();
+  return <AttendanceScreen key={`${activeCampusId}|${activeAcademicYearId}`} />;
 };

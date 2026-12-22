@@ -7,9 +7,9 @@ import type { createApi } from './api';
 type Api = ReturnType<typeof createApi>;
 let registered: string | null = null;
 
-// Expo Go on Android throws as soon as expo-notifications is imported, so load it only where it works.
+// No push in a browser, and Expo Go on Android throws as soon as expo-notifications is imported: load it only where it works.
 export const Notifications: typeof import('expo-notifications') | null =
-  Platform.OS === 'android' && isRunningInExpoGo() ? null : require('expo-notifications');
+  Platform.OS === 'web' || (Platform.OS === 'android' && isRunningInExpoGo()) ? null : require('expo-notifications');
 
 Notifications?.setNotificationHandler({
   handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: false, shouldSetBadge: false }),

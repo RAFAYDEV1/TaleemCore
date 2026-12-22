@@ -21,11 +21,13 @@ export function todayPeriods<T extends { dayOfWeek: number; periodCode: unknown 
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** "2027-01-05" (or a timestamp) as "5 Jan 2027". Uses the date as written, so time zones cannot move it. */
+/** "2027-01-05" as "5 Jan 2027", exactly as written. A UTC timestamp shows its date in Pakistan (UTC+5, no DST). */
 export function formatDate(value: unknown) {
   if (!value) return '—';
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
-  return match ? `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]} ${match[1]}` : String(value);
+  const written = String(value);
+  const local = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(written) ? new Date(Date.parse(written) + 5 * 3_600_000).toISOString() : written;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(local);
+  return match ? `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]} ${match[1]}` : written;
 }
 
 export function formatTime(ms: number) {

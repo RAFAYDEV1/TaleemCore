@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { eq, and, desc, asc, inArray, sql } from 'drizzle-orm';
+import { eq, and, desc, asc, inArray, lte, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   organizations,
@@ -18,7 +18,7 @@ import {
   students,
   studentEnrollments,
   studentAttendance,
-  studentMarks,
+  vendors,
   invoices,
   payments,
   reportCards,
@@ -38,14 +38,45 @@ import {
   guardians,
   studentGuardians,
 } from '../../db/schema.ts';
-import { loadNotifications, markNotificationsRead } from '../notifications.ts';
-import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
-import { writeAuditLog } from '../audit.ts';
+import crypto from 'node:crypto';
+import { decide, type QueueType } from '../approvals.ts';
+import { announcementsFor, loadNotifications, markNotificationsRead } from '../notifications.ts';
+import { type ErpRequest, type ErpUserContext, clearContextCache, hasPermission, requirePermission } from '../rbac.ts';
+import { auditScope, writeAuditLog } from '../audit.ts';
+import { checkIds, isoDate, Refused, sendError, UUID } from '../guard.ts';
+import { invoiceView, onlinePaymentsLive } from '../invoices.ts';
 import { dispatchSmsNotification, getSmsGatewayStatus, normalizePhoneE164 } from '../sms.ts';
-import { deriveOneBillConsumerId, resolveGatewayFlags } from '../paymentGateways.ts';
+import { resolveGatewayFlags } from '../paymentGateways.ts';
 import { todayPK } from '../../lib/today.ts';
 
 export const operationsPortalsSettingsRouter = Router();
+checkIds(operationsPortalsSettingsRouter, 'id', 'issueId');
+
+const required = (body: any, fields: Record<string, string>) => {
+  for (const [field, label] of Object.entries(fields)) {
+    if (!String(body?.[field] ?? '').trim()) throw new Refused(400, `${label} is required.`);
+  }
+};
+const amount = (value: unknown, fallback: number, label: string) => {
+  const n = value === '' || value == null ? fallback : Number(value);
+  if (!(n >= 0 && n < 1e9)) throw new Refused(400, `${label} must be 0 or more.`);
+  return n;
+};
+
+/** Students enrolled on the campus this year. */
+const campusStudents = (ctx: ErpUserContext) =>
+  db
+    .select({ id: students.id, firstName: students.firstName, lastName: students.lastName, admissionNumber: students.admissionNumber })
+    .from(students)
+    .innerJoin(studentEnrollments, and(eq(studentEnrollments.studentId, students.id), eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId), eq(studentEnrollments.isCurrent, true)))
+    .where(and(eq(students.organizationId, ctx.organizationId), eq(students.campusId, ctx.activeCampusId), eq(students.status, 'active')))
+    .orderBy(asc(students.firstName), asc(students.lastName));
+const campusStaff = (ctx: ErpUserContext) =>
+  db
+    .select({ id: employees.id, firstName: employees.firstName, lastName: employees.lastName, employeeCode: employees.employeeCode })
+    .from(employees)
+    .where(and(eq(employees.organizationId, ctx.organizationId), eq(employees.campusId, ctx.activeCampusId), eq(employees.employmentStatus, 'active')))
+    .orderBy(asc(employees.firstName), asc(employees.lastName));
 
 // ============================================================================
 // LIBRARY
@@ -66,7 +97,17 @@ operationsPortalsSettingsRouter.get('/library', requirePermission('library.view'
       .where(and(eq(bookIssues.organizationId, ctx.organizationId), eq(bookIssues.campusId, ctx.activeCampusId)))
       .orderBy(desc(bookIssues.issuedAt));
 
-    res.json({ books, issues });
+    // The borrower list is only for the desk that lends the books.
+    const canLend = hasPermission(ctx.permissions, 'library.manage');
+    const [kids, staff] = canLend ? await Promise.all([campusStudents(ctx), campusStaff(ctx)]) : [[], []];
+    res.json({
+      books,
+      issues,
+      borrowers: [
+        ...kids.map((s) => ({ id: s.id, kind: 'student', name: `${s.firstName} ${s.lastName} (${s.admissionNumber})` })),
+        ...staff.map((e) => ({ id: e.id, kind: 'employee', name: `${e.firstName} ${e.lastName} (${e.employeeCode})` })),
+      ],
+    });
   } catch (err) {
     console.error('Library fetch error:', err);
     res.status(500).json({ error: 'Unable to load library catalog.' });
@@ -77,7 +118,9 @@ operationsPortalsSettingsRouter.post('/library/books', requirePermission('librar
   try {
     const ctx = req.ctx!;
     const b = req.body;
-    const copies = Math.max(1, Number(b.totalCopies || 1));
+    required(b, { title: 'Title', author: 'Author' });
+    const copies = Number(b.totalCopies || 1);
+    if (!Number.isInteger(copies) || copies < 1 || copies > 10000) throw new Refused(400, 'Copies must be a whole number of 1 or more.');
     const [created] = await db
       .insert(libraryBooks)
       .values({
@@ -95,26 +138,33 @@ operationsPortalsSettingsRouter.post('/library/books', requirePermission('librar
       .returning();
     res.status(201).json({ book: created });
   } catch (err) {
-    console.error('Add book error:', err);
-    res.status(500).json({ error: 'Unable to add library book.' });
+    sendError(res, err, 'Add book error', 'Unable to add library book.');
   }
 });
 
 operationsPortalsSettingsRouter.post('/library/issue', requirePermission('library.manage'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    const { bookId, borrowerName, studentId, employeeId, dueDate } = req.body;
+    const { bookId, studentId, employeeId } = req.body ?? {};
+    const dueDate = req.body?.dueDate ? isoDate(req.body.dueDate) : todayPK(14);
+    if (!dueDate || dueDate < todayPK()) throw new Refused(400, 'The due date cannot be in the past.');
+    if (Boolean(studentId) === Boolean(employeeId)) throw new Refused(400, 'Choose one borrower.');
+    const borrower = studentId
+      ? (await campusStudents(ctx)).find((s) => s.id === studentId)
+      : (await campusStaff(ctx)).find((e) => e.id === employeeId);
+    if (!borrower) throw new Refused(400, 'The borrower is not active on this campus.');
     const issue = await db.transaction(async (tx) => {
-      const locked = await tx.execute(
-        sql`SELECT id, available_copies FROM library_books WHERE id = ${bookId} AND organization_id = ${ctx.organizationId} FOR UPDATE`,
-      );
-      const bookRow: any = locked.rows[0];
-      if (!bookRow) throw new Error('BOOK_NOT_FOUND');
-      if (Number(bookRow.available_copies) <= 0) throw new Error('NO_COPIES');
+      const [bookRow] = await tx
+        .select()
+        .from(libraryBooks)
+        .where(and(eq(libraryBooks.id, String(bookId)), eq(libraryBooks.organizationId, ctx.organizationId), eq(libraryBooks.campusId, ctx.activeCampusId)))
+        .for('update');
+      if (!bookRow) throw new Refused(404, 'Book not found on this campus.');
+      if (bookRow.availableCopies <= 0) throw new Refused(409, 'No available copies left to issue.');
 
       await tx
         .update(libraryBooks)
-        .set({ availableCopies: Number(bookRow.available_copies) - 1 })
+        .set({ availableCopies: bookRow.availableCopies - 1 })
         .where(eq(libraryBooks.id, bookId));
 
       const [created] = await tx
@@ -123,24 +173,19 @@ operationsPortalsSettingsRouter.post('/library/issue', requirePermission('librar
           organizationId: ctx.organizationId,
           campusId: ctx.activeCampusId,
           bookId,
-          borrowerName: String(borrowerName),
+          borrowerName: `${borrower.firstName} ${borrower.lastName}`,
           studentId: studentId || null,
           employeeId: employeeId || null,
           issuedAt: todayPK(),
-          dueDate: String(dueDate || todayPK(14)),
+          dueDate,
           status: 'issued',
         })
         .returning();
       return created;
     });
     res.status(201).json({ issue });
-  } catch (err: any) {
-    if (err?.message === 'NO_COPIES') {
-      res.status(409).json({ error: 'No available copies left to issue.' });
-      return;
-    }
-    console.error('Issue book error:', err);
-    res.status(500).json({ error: 'Unable to issue library book.' });
+  } catch (err) {
+    sendError(res, err, 'Issue book error', 'Unable to issue library book.');
   }
 });
 
@@ -154,12 +199,12 @@ operationsPortalsSettingsRouter.post(
         const [issue] = await tx
           .select()
           .from(bookIssues)
-          .where(and(eq(bookIssues.id, req.params.issueId), eq(bookIssues.organizationId, ctx.organizationId)))
-          .limit(1);
-        if (!issue) throw new Error('NOT_FOUND');
-        if (issue.status === 'returned') throw new Error('ALREADY_RETURNED');
+          .where(and(eq(bookIssues.id, req.params.issueId), eq(bookIssues.organizationId, ctx.organizationId), eq(bookIssues.campusId, ctx.activeCampusId)))
+          .for('update');
+        if (!issue) throw new Refused(404, 'Issue record not found.');
+        if (issue.status === 'returned') throw new Refused(409, 'This book has already been returned.');
 
-        const fine = Number(req.body.fineAmount ?? issue.fineAmount ?? 0);
+        const fine = amount(req.body?.fineAmount, Number(issue.fineAmount), 'Fine');
         const [saved] = await tx
           .update(bookIssues)
           .set({
@@ -177,8 +222,7 @@ operationsPortalsSettingsRouter.post(
       });
       res.json({ issue: updated });
     } catch (err) {
-      console.error('Return book error:', err);
-      res.status(500).json({ error: 'Unable to process book return.' });
+      sendError(res, err, 'Return book error', 'Unable to process book return.');
     }
   },
 );
@@ -202,9 +246,20 @@ operationsPortalsSettingsRouter.get('/transport', requirePermission('transport.v
       })
       .from(studentTransportAssignments)
       .innerJoin(students, eq(studentTransportAssignments.studentId, students.id))
-      .where(eq(studentTransportAssignments.organizationId, ctx.organizationId));
+      .where(
+        and(
+          eq(studentTransportAssignments.organizationId, ctx.organizationId),
+          eq(studentTransportAssignments.academicYearId, ctx.activeAcademicYearId),
+          eq(studentTransportAssignments.isActive, true),
+          eq(students.campusId, ctx.activeCampusId),
+          eq(students.status, 'active'),
+        ),
+      );
 
     res.json({
+      students: hasPermission(ctx.permissions, 'transport.manage')
+        ? (await campusStudents(ctx)).map((s) => ({ id: s.id, name: `${s.firstName} ${s.lastName} (${s.admissionNumber})` }))
+        : [],
       routes,
       allocations: allocations.map((a) => ({
         ...a.assignment,
@@ -225,6 +280,7 @@ operationsPortalsSettingsRouter.post(
     try {
       const ctx = req.ctx!;
       const b = req.body;
+      required(b, { name: 'Route name', vehicleRegNo: 'Vehicle number', driverName: 'Driver name', driverPhone: 'Driver phone' });
       const [created] = await db
         .insert(transportRoutes)
         .values({
@@ -233,19 +289,18 @@ operationsPortalsSettingsRouter.post(
           name: String(b.name).trim(),
           vehicleRegNo: String(b.vehicleRegNo).trim(),
           vehicleType: String(b.vehicleType || 'Coaster Bus'),
-          vehicleCapacity: Number(b.vehicleCapacity || 28),
+          vehicleCapacity: Math.round(amount(b.vehicleCapacity, 28, 'Vehicle capacity')),
           driverName: String(b.driverName).trim(),
           driverPhone: String(b.driverPhone).trim(),
-          licenseNumber: String(b.licenseNumber || 'LHR-LTV-0001'),
+          licenseNumber: String(b.licenseNumber || 'Not recorded'),
           gpsDeviceId: b.gpsDeviceId || null,
-          monthlyFee: Number(b.monthlyFee || 5500).toFixed(2),
+          monthlyFee: amount(b.monthlyFee, 0, 'Monthly fee').toFixed(2),
           stops: Array.isArray(b.stops) ? b.stops : [],
         })
         .returning();
       res.status(201).json({ route: created });
     } catch (err) {
-      console.error('Create route error:', err);
-      res.status(500).json({ error: 'Unable to add transport route.' });
+      sendError(res, err, 'Create route error', 'Unable to add transport route.');
     }
   },
 );
@@ -256,7 +311,11 @@ operationsPortalsSettingsRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const { studentId, routeId, stopName } = req.body;
+      const { studentId, routeId, stopName } = req.body ?? {};
+      const [route] = routeId
+        ? await db.select({ id: transportRoutes.id }).from(transportRoutes).where(and(eq(transportRoutes.id, routeId), eq(transportRoutes.campusId, ctx.activeCampusId)))
+        : [];
+      if (!route || !(await campusStudents(ctx)).some((s) => s.id === studentId)) throw new Refused(400, 'Choose a student and a route of this campus.');
       const [created] = await db
         .insert(studentTransportAssignments)
         .values({
@@ -273,8 +332,7 @@ operationsPortalsSettingsRouter.post(
         .returning();
       res.status(201).json({ assignment: created });
     } catch (err) {
-      console.error('Assign transport error:', err);
-      res.status(500).json({ error: 'Unable to assign student transport.' });
+      sendError(res, err, 'Assign transport error', 'Unable to assign student transport.');
     }
   },
 );
@@ -305,7 +363,13 @@ operationsPortalsSettingsRouter.get('/inventory', requirePermission('inventory.v
       .where(and(eq(purchaseOrders.organizationId, ctx.organizationId), eq(purchaseOrders.campusId, ctx.activeCampusId)))
       .orderBy(desc(purchaseOrders.createdAt));
 
-    res.json({ items, transactions: txns, purchaseOrders: pos });
+    const suppliers = await db
+      .select({ id: vendors.id, name: vendors.name })
+      .from(vendors)
+      .where(and(eq(vendors.organizationId, ctx.organizationId), eq(vendors.isActive, true)))
+      .orderBy(asc(vendors.name));
+
+    res.json({ items, transactions: txns, purchaseOrders: pos, vendors: suppliers });
   } catch (err) {
     console.error('Inventory fetch error:', err);
     res.status(500).json({ error: 'Unable to load inventory & procurement.' });
@@ -319,6 +383,7 @@ operationsPortalsSettingsRouter.post(
     try {
       const ctx = req.ctx!;
       const b = req.body;
+      required(b, { sku: 'SKU', name: 'Item name' });
       const [created] = await db
         .insert(inventoryItems)
         .values({
@@ -328,15 +393,14 @@ operationsPortalsSettingsRouter.post(
           sku: String(b.sku).trim().toUpperCase(),
           name: String(b.name).trim(),
           unit: String(b.unit || 'pcs'),
-          currentStock: Number(b.currentStock || 0).toFixed(2),
-          minStockLevel: Number(b.minStockLevel || 5).toFixed(2),
+          currentStock: amount(b.currentStock, 0, 'Opening stock').toFixed(2),
+          minStockLevel: amount(b.minStockLevel, 5, 'Minimum stock').toFixed(2),
           isAsset: Boolean(b.isAsset),
         })
         .returning();
       res.status(201).json({ item: created });
     } catch (err) {
-      console.error('Create inventory item error:', err);
-      res.status(500).json({ error: 'Unable to add inventory item (SKU may already exist).' });
+      sendError(res, err, 'Create inventory item error', 'Unable to add inventory item.', 'An item with this SKU already exists on this campus.');
     }
   },
 );
@@ -349,17 +413,18 @@ operationsPortalsSettingsRouter.post(
       const ctx = req.ctx!;
       const { itemId, txnType, quantity, allocatedTo, remarks } = req.body;
       const qty = Number(quantity);
-      if (Number.isNaN(qty) || qty <= 0) {
+      if (!(qty >= 0.01 && qty < 1e9)) {
         res.status(400).json({ error: 'Quantity must be positive.' });
         return;
       }
+      if (!itemId || !['stock_in', 'stock_out', 'asset_allocation'].includes(txnType)) throw new Refused(400, 'Choose an item and a movement type.');
 
       const txn = await db.transaction(async (tx) => {
         const locked = await tx.execute(
-          sql`SELECT id, current_stock FROM inventory_items WHERE id = ${itemId} AND organization_id = ${ctx.organizationId} FOR UPDATE`,
+          sql`SELECT id, current_stock FROM inventory_items WHERE id = ${itemId} AND organization_id = ${ctx.organizationId} AND campus_id = ${ctx.activeCampusId} FOR UPDATE`,
         );
         const itemRow: any = locked.rows[0];
-        if (!itemRow) throw new Error('ITEM_NOT_FOUND');
+        if (!itemRow) throw new Refused(404, 'Item not found on this campus.');
 
         const curr = Number(itemRow.current_stock);
         const nextBal = txnType === 'stock_in' ? curr + qty : curr - qty;
@@ -391,8 +456,7 @@ operationsPortalsSettingsRouter.post(
         res.status(409).json({ error: 'Insufficient stock balance for stock-out.' });
         return;
       }
-      console.error('Inventory transaction error:', err);
-      res.status(500).json({ error: 'Unable to record stock movement.' });
+      sendError(res, err, 'Inventory transaction error', 'Unable to record stock movement.');
     }
   },
 );
@@ -404,15 +468,20 @@ operationsPortalsSettingsRouter.post(
     try {
       const ctx = req.ctx!;
       const b = req.body;
-      const items = Array.isArray(b.items) ? b.items : [];
-      const total = items.reduce((s: number, it: any) => s + Number(it.quantity || 0) * Number(it.unitPrice || 0), 0);
+      required(b, { title: 'Title' });
+      const items = (Array.isArray(b.items) ? b.items : []).map((it: any) => {
+        required(it, { itemName: 'Item name', quantity: 'Quantity' });
+        return { itemName: String(it.itemName).trim(), quantity: amount(it.quantity, 0, 'Quantity'), unitPrice: amount(it.unitPrice, 0, 'Unit price') };
+      });
+      if (!items.length) throw new Refused(400, 'Add at least one item.');
+      const total = items.reduce((s: number, it: any) => s + it.quantity * it.unitPrice, 0);
       const [created] = await db
         .insert(purchaseOrders)
         .values({
           organizationId: ctx.organizationId,
           campusId: ctx.activeCampusId,
           vendorId: b.vendorId || null,
-          poNumber: `PO-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 899)}`,
+          poNumber: `PO-${todayPK().slice(0, 4)}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
           title: String(b.title).trim(),
           items,
           totalAmount: total.toFixed(2),
@@ -421,8 +490,7 @@ operationsPortalsSettingsRouter.post(
         .returning();
       res.status(201).json({ purchaseOrder: created });
     } catch (err) {
-      console.error('Create PO error:', err);
-      res.status(500).json({ error: 'Unable to create purchase order.' });
+      sendError(res, err, 'Create PO error', 'Unable to create purchase order.');
     }
   },
 );
@@ -460,7 +528,8 @@ operationsPortalsSettingsRouter.get(
       const childAtt = await db
         .select()
         .from(studentAttendance)
-        .where(inArray(studentAttendance.studentId, ctx.linkedStudentIds))
+        // Same days as the mobile app: this year, up to today (approved leave is recorded ahead of time).
+        .where(and(inArray(studentAttendance.studentId, ctx.linkedStudentIds), eq(studentAttendance.academicYearId, ctx.activeAcademicYearId), lte(studentAttendance.attendanceDate, todayPK())))
         .orderBy(desc(studentAttendance.attendanceDate));
 
       const childInvoices = await db
@@ -487,24 +556,21 @@ operationsPortalsSettingsRouter.get(
       const sectionIds = Array.from(new Set(enrs.map((e) => e.sectionId)));
       const childTimetable =
         sectionIds.length > 0
-          ? await db.select().from(timetableEntries).where(inArray(timetableEntries.sectionId, sectionIds))
+          ? await db.select().from(timetableEntries).where(and(inArray(timetableEntries.sectionId, sectionIds), eq(timetableEntries.academicYearId, ctx.activeAcademicYearId)))
           : [];
       const childHomework =
         sectionIds.length > 0
-          ? await db.select().from(assignments).where(inArray(assignments.sectionId, sectionIds))
+          ? await db.select().from(assignments).where(and(inArray(assignments.sectionId, sectionIds), eq(assignments.academicYearId, ctx.activeAcademicYearId)))
           : [];
+      const childSubmissions = await db.select().from(assignmentSubmissions).where(inArray(assignmentSubmissions.studentId, ctx.linkedStudentIds));
 
-      const orgAnnouncements = await db
-        .select()
-        .from(announcements)
-        .where(eq(announcements.organizationId, ctx.organizationId))
-        .orderBy(desc(announcements.publishedAt))
-        .limit(10);
+      const orgAnnouncements = await announcementsFor(ctx, 10);
 
       const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
 
       res.json({
         paymentGateways: resolveGatewayFlags(org?.settings?.paymentGateways),
+        onlinePaymentsLive: onlinePaymentsLive(org),
         gradingScales: org?.gradingScales || [],
         children: childStudents.map((st) => {
           const enr = enrs.find((e) => e.studentId === st.id) || null;
@@ -514,14 +580,12 @@ operationsPortalsSettingsRouter.get(
             attendance: childAtt.filter((a) => a.studentId === st.id),
             invoices: childInvoices
               .filter((i) => i.studentId === st.id)
-              .map((inv) => ({
-                ...inv,
-                oneBillNumber: deriveOneBillConsumerId(inv.invoiceNumber, inv.id),
-              })),
+              .map(invoiceView(org)),
             payments: childPayments.filter((p) => p.studentId === st.id),
             reportCards: childReports.filter((r) => r.report.studentId === st.id),
             timetable: enr ? childTimetable.filter((t) => t.sectionId === enr.sectionId) : [],
             assignments: enr ? childHomework.filter((h) => h.sectionId === enr.sectionId) : [],
+            submissions: childSubmissions.filter((s) => s.studentId === st.id),
           };
         }),
         announcements: orgAnnouncements,
@@ -569,7 +633,7 @@ operationsPortalsSettingsRouter.get(
       const att = await db
         .select()
         .from(studentAttendance)
-        .where(eq(studentAttendance.studentId, student.id))
+        .where(and(eq(studentAttendance.studentId, student.id), eq(studentAttendance.academicYearId, ctx.activeAcademicYearId), lte(studentAttendance.attendanceDate, todayPK())))
         .orderBy(desc(studentAttendance.attendanceDate));
 
       const invs = await db
@@ -584,8 +648,12 @@ operationsPortalsSettingsRouter.get(
         .innerJoin(examinations, eq(reportCards.examinationId, examinations.id))
         .where(eq(reportCards.studentId, student.id));
 
-      const tt = enr ? await db.select().from(timetableEntries).where(eq(timetableEntries.sectionId, enr.sectionId)) : [];
-      const hw = enr ? await db.select().from(assignments).where(eq(assignments.sectionId, enr.sectionId)) : [];
+      const tt = enr
+        ? await db.select().from(timetableEntries).where(and(eq(timetableEntries.sectionId, enr.sectionId), eq(timetableEntries.academicYearId, ctx.activeAcademicYearId)))
+        : [];
+      const hw = enr
+        ? await db.select().from(assignments).where(and(eq(assignments.sectionId, enr.sectionId), eq(assignments.academicYearId, ctx.activeAcademicYearId)))
+        : [];
       const hwSubs = await db.select().from(assignmentSubmissions).where(eq(assignmentSubmissions.studentId, student.id));
       const materials = enr ? await db.select().from(studyMaterials).where(eq(studyMaterials.classId, enr.classId)) : [];
       const quizList = enr ? await db.select().from(quizzes).where(eq(quizzes.sectionId, enr.sectionId)) : [];
@@ -596,25 +664,18 @@ operationsPortalsSettingsRouter.get(
         .innerJoin(libraryBooks, eq(bookIssues.bookId, libraryBooks.id))
         .where(eq(bookIssues.studentId, student.id));
 
-      const orgAnnouncements = await db
-        .select()
-        .from(announcements)
-        .where(eq(announcements.organizationId, ctx.organizationId))
-        .orderBy(desc(announcements.publishedAt))
-        .limit(10);
+      const orgAnnouncements = await announcementsFor(ctx, 10);
 
       const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
 
       res.json({
         paymentGateways: resolveGatewayFlags(org?.settings?.paymentGateways),
+        onlinePaymentsLive: onlinePaymentsLive(org),
         gradingScales: org?.gradingScales || [],
         student,
         enrollment: enr || null,
         attendance: att,
-        invoices: invs.map((inv) => ({
-          ...inv,
-          oneBillNumber: deriveOneBillConsumerId(inv.invoiceNumber, inv.id),
-        })),
+        invoices: invs.map(invoiceView(org)),
         reportCards: reps,
         timetable: tt,
         assignments: hw,
@@ -643,11 +704,7 @@ operationsPortalsSettingsRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const ann = await db
-        .select()
-        .from(announcements)
-        .where(eq(announcements.organizationId, ctx.organizationId))
-        .orderBy(desc(announcements.publishedAt));
+      const ann = await announcementsFor(ctx, 100, hasPermission(ctx.permissions, 'communications.manage'));
 
       res.json({ announcements: ann, notifications: await loadNotifications(ctx, 50) });
     } catch (err) {
@@ -663,25 +720,31 @@ operationsPortalsSettingsRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const b = req.body;
+      const b = req.body ?? {};
+      required(b, { title: 'Title', body: 'Message' });
+      const targetRoles: string[] = Array.isArray(b.targetRoles) && b.targetRoles.length ? b.targetRoles.map(String) : ['all'];
+      if (targetRoles.some((r) => !['all', 'parent', 'student', 'teacher', 'staff'].includes(r))) throw new Refused(400, 'Choose who the announcement is for.');
+      // null means every campus, which only someone with access to every campus may choose.
+      if (b.campusId === null && !ctx.orgWideAccess) throw new Refused(403, 'You can only publish to your own campus.');
+      const campusId = b.campusId === null ? null : ctx.activeCampusId;
       const [created] = await db
         .insert(announcements)
         .values({
           organizationId: ctx.organizationId,
-          campusId: b.allCampuses ? null : ctx.activeCampusId,
+          campusId,
           title: String(b.title).trim(),
           body: String(b.body).trim(),
-          targetRoles: Array.isArray(b.targetRoles) ? b.targetRoles : ['all'],
+          targetRoles,
           createdBy: ctx.profileId,
         })
         .returning();
 
       await db.insert(notifications).values({
         organizationId: ctx.organizationId,
-        campusId: b.allCampuses ? null : ctx.activeCampusId,
-        recipientLabel: (Array.isArray(b.targetRoles) ? b.targetRoles : ['all']).join(', '),
-        channel: b.channel || 'in_app',
-        deliveryStatus: b.channel === 'sms' || b.channel === 'whatsapp' ? 'pending_configuration' : 'delivered',
+        campusId,
+        recipientLabel: targetRoles.join(', '),
+        channel: 'in_app',
+        deliveryStatus: 'delivered',
         eventCode: 'ANNOUNCEMENT',
         title: created.title,
         message: created.body,
@@ -689,8 +752,7 @@ operationsPortalsSettingsRouter.post(
 
       res.status(201).json({ announcement: created });
     } catch (err) {
-      console.error('Publish announcement error:', err);
-      res.status(500).json({ error: 'Unable to publish announcement.' });
+      sendError(res, err, 'Publish announcement error', 'Unable to publish announcement.');
     }
   },
 );
@@ -707,7 +769,7 @@ operationsPortalsSettingsRouter.patch('/communications/notifications/:id/read', 
 
 operationsPortalsSettingsRouter.get(
   '/communications/sms/overview',
-  requirePermission('communications.view'),
+  requirePermission('communications.manage'),
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
@@ -991,7 +1053,7 @@ operationsPortalsSettingsRouter.get('/reports/summary', requirePermission('repor
     const attRows = await db
       .select()
       .from(studentAttendance)
-      .where(and(eq(studentAttendance.organizationId, ctx.organizationId), eq(studentAttendance.campusId, ctx.activeCampusId)));
+      .where(and(eq(studentAttendance.organizationId, ctx.organizationId), eq(studentAttendance.campusId, ctx.activeCampusId), lte(studentAttendance.attendanceDate, todayPK())));
 
     const empRows = await db
       .select()
@@ -1003,7 +1065,7 @@ operationsPortalsSettingsRouter.get('/reports/summary', requirePermission('repor
       activeStudents: stuRows.filter((s) => s.status === 'active').length,
       totalFeeBilled: invRows.reduce((s, i) => s + Number(i.totalAmount), 0),
       totalFeeCollected: invRows.reduce((s, i) => s + Number(i.paidAmount), 0),
-      overdueChallans: invRows.filter((i) => i.status === 'overdue' || i.status === 'unpaid' || i.status === 'partial'),
+      overdueChallans: invRows.map(invoiceView(undefined)).filter((i) => i.status === 'overdue' || i.status === 'unpaid' || i.status === 'partial'),
       attendanceRecordsCount: attRows.length,
       staffCount: empRows.length,
       monthlyPayrollCommitment: empRows.reduce((s, e) => s + Number(e.basicSalary), 0),
@@ -1023,7 +1085,7 @@ operationsPortalsSettingsRouter.get('/settings', requirePermission('settings.vie
     const logs = await db
       .select()
       .from(auditLogs)
-      .where(eq(auditLogs.organizationId, ctx.organizationId))
+      .where(auditScope(ctx))
       .orderBy(desc(auditLogs.createdAt))
       .limit(60);
 
@@ -1045,6 +1107,7 @@ operationsPortalsSettingsRouter.patch(
         res.status(404).json({ error: 'Organization not found.' });
         return;
       }
+      if (req.body?.name !== undefined && !String(req.body.name ?? '').trim()) throw new Refused(400, 'School name cannot be empty.');
 
       const [updated] = await db
         .update(organizations)
@@ -1072,8 +1135,7 @@ operationsPortalsSettingsRouter.patch(
 
       res.json({ organization: updated });
     } catch (err) {
-      console.error('Update org settings error:', err);
-      res.status(500).json({ error: 'Unable to save organization settings.' });
+      sendError(res, err, 'Update org settings error', 'Unable to save organization settings.');
     }
   },
 );
@@ -1084,11 +1146,14 @@ operationsPortalsSettingsRouter.patch(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
+      if (!Array.isArray(req.body?.permissions)) throw new Refused(400, 'Send the full list of permissions for the role.');
       const [updated] = await db
         .update(roles)
-        .set({ permissions: Array.isArray(req.body.permissions) ? req.body.permissions : [] })
+        .set({ permissions: req.body.permissions.map(String) })
         .where(and(eq(roles.id, req.params.id), eq(roles.organizationId, ctx.organizationId)))
         .returning();
+      if (!updated) throw new Refused(404, 'Role not found.');
+      clearContextCache();
 
       await writeAuditLog({
         organizationId: ctx.organizationId,
@@ -1104,8 +1169,7 @@ operationsPortalsSettingsRouter.patch(
 
       res.json({ role: updated });
     } catch (err) {
-      console.error('Update role permissions error:', err);
-      res.status(500).json({ error: 'Unable to update role permissions.' });
+      sendError(res, err, 'Update role permissions error', 'Unable to update role permissions.');
     }
   },
 );
@@ -1246,179 +1310,14 @@ operationsPortalsSettingsRouter.get('/governance/approvals', async (req: ErpRequ
 
 operationsPortalsSettingsRouter.post('/governance/approvals/action', async (req: ErpRequest, res) => {
   try {
-    const ctx = req.ctx!;
     const { queueType, id, decision, notes } = req.body || {};
-    if (!id || (decision !== 'approved' && decision !== 'rejected')) {
-      res.status(400).json({ error: 'Valid item id and decision (approved | rejected) are required.' });
-      return;
-    }
-
-    const permMap: Record<string, string> = {
-      leave: 'attendance.approve',
-      correction: 'attendance.approve',
-      expense: 'accounting.manage',
-      admission: 'admissions.manage',
-    };
-    const requiredPerm = permMap[String(queueType)];
-    if (!requiredPerm) {
-      res.status(400).json({ error: 'Unsupported approval queue type.' });
-      return;
-    }
-    if (!hasPermission(ctx.permissions, requiredPerm)) {
-      res.status(403).json({ error: `Forbidden: Missing permission (${requiredPerm})` });
-      return;
-    }
-
-    const reviewNote = typeof notes === 'string' && notes.trim() ? notes.trim() : null;
-    let tableName = '';
-    let prevSnap: Record<string, unknown> = {};
-    let nextSnap: Record<string, unknown> = {};
-    let notifTitle = '';
-    let notifMessage = '';
-
-    await db.transaction(async (tx) => {
-      if (queueType === 'leave') {
-        tableName = 'leave_applications';
-        const [existing] = await tx
-          .select()
-          .from(leaveApplications)
-          .where(and(eq(leaveApplications.id, id), eq(leaveApplications.organizationId, ctx.organizationId)))
-          .limit(1);
-        if (!existing) throw new Error('NOT_FOUND');
-        prevSnap = { status: existing.status, leaveType: existing.leaveType, startDate: existing.startDate, endDate: existing.endDate };
-        await tx
-          .update(leaveApplications)
-          .set({ status: decision, reviewedBy: ctx.profileId, reviewNotes: reviewNote ?? existing.reviewNotes })
-          .where(eq(leaveApplications.id, existing.id));
-        nextSnap = { status: decision, reviewNotes: reviewNote };
-        notifTitle = `Leave Request ${decision === 'approved' ? 'Approved' : 'Rejected'}`;
-        notifMessage = `${existing.leaveType} leave (${existing.startDate} to ${existing.endDate}) was ${decision} by ${ctx.fullName}.${reviewNote ? ` Note: ${reviewNote}` : ''}`;
-      } else if (queueType === 'correction') {
-        tableName = 'correction_requests';
-        const [existing] = await tx
-          .select()
-          .from(correctionRequests)
-          .where(and(eq(correctionRequests.id, id), eq(correctionRequests.organizationId, ctx.organizationId)))
-          .limit(1);
-        if (!existing) throw new Error('NOT_FOUND');
-        prevSnap = {
-          status: existing.status,
-          correctionType: existing.correctionType,
-          targetLabel: existing.targetLabel,
-          previousValue: existing.previousValue,
-          requestedValue: existing.requestedValue,
-        };
-        await tx
-          .update(correctionRequests)
-          .set({ status: decision, approvedBy: ctx.profileId })
-          .where(eq(correctionRequests.id, existing.id));
-
-        if (decision === 'approved') {
-          if (existing.correctionType === 'student_attendance') {
-            await tx
-              .update(studentAttendance)
-              .set({ status: existing.requestedValue, remarks: reviewNote ?? `Corrected via Approval Center by ${ctx.fullName}` })
-              .where(and(eq(studentAttendance.id, existing.targetId), eq(studentAttendance.organizationId, ctx.organizationId)));
-          } else if (existing.correctionType === 'student_marks') {
-            const parsedMarks = Number(existing.requestedValue);
-            if (!Number.isNaN(parsedMarks)) {
-              await tx
-                .update(studentMarks)
-                .set({ obtainedMarks: parsedMarks.toFixed(2), remarks: reviewNote ?? `Corrected via Approval Center by ${ctx.fullName}` })
-                .where(and(eq(studentMarks.id, existing.targetId), eq(studentMarks.organizationId, ctx.organizationId)));
-            }
-          }
-        }
-        nextSnap = { status: decision, appliedValue: decision === 'approved' ? existing.requestedValue : existing.previousValue, reviewNotes: reviewNote };
-        notifTitle = `Correction Request ${decision === 'approved' ? 'Approved' : 'Rejected'}`;
-        notifMessage = `${existing.targetLabel} (${existing.previousValue} -> ${existing.requestedValue}) was ${decision} by ${ctx.fullName}.`;
-      } else if (queueType === 'expense') {
-        tableName = 'expenses';
-        const [existing] = await tx
-          .select()
-          .from(expenses)
-          .where(
-            and(
-              eq(expenses.id, id),
-              eq(expenses.organizationId, ctx.organizationId),
-              eq(expenses.campusId, ctx.activeCampusId),
-            ),
-          )
-          .limit(1);
-        if (!existing) throw new Error('NOT_FOUND');
-        if (existing.status === 'paid') throw new Error('ALREADY_PAID');
-        prevSnap = { status: existing.status, title: existing.title, amount: existing.amount, category: existing.category };
-        await tx
-          .update(expenses)
-          .set({ status: decision, approvedBy: ctx.profileId })
-          .where(eq(expenses.id, existing.id));
-        nextSnap = { status: decision, approvedBy: ctx.profileId, reviewNotes: reviewNote };
-        notifTitle = `Expense Voucher ${decision === 'approved' ? 'Approved' : 'Rejected'}`;
-        notifMessage = `${existing.title} (PKR ${Number(existing.amount).toLocaleString()}) was ${decision} by ${ctx.fullName}.`;
-      } else if (queueType === 'admission') {
-        tableName = 'admission_applications';
-        const [existing] = await tx
-          .select()
-          .from(admissionApplications)
-          .where(and(eq(admissionApplications.id, id), eq(admissionApplications.organizationId, ctx.organizationId)))
-          .limit(1);
-        if (!existing) throw new Error('NOT_FOUND');
-        prevSnap = { status: existing.status, applicationNo: existing.applicationNo };
-        const logs = [
-          ...(existing.statusLogs || []),
-          { from: existing.status, to: decision, by: ctx.fullName, at: new Date().toISOString(), remarks: reviewNote || undefined },
-        ];
-        await tx
-          .update(admissionApplications)
-          .set({
-            status: decision,
-            reviewRemarks: reviewNote ?? existing.reviewRemarks,
-            statusLogs: logs,
-            updatedAt: new Date(),
-          })
-          .where(eq(admissionApplications.id, existing.id));
-        nextSnap = { status: decision, reviewRemarks: reviewNote };
-        notifTitle = `Admission Application ${decision === 'approved' ? 'Approved' : 'Rejected'}`;
-        notifMessage = `Application ${existing.applicationNo} (${existing.firstName} ${existing.lastName}) was ${decision} by ${ctx.fullName}.`;
-      }
-
-      await tx.insert(notifications).values({
-        organizationId: ctx.organizationId,
-        campusId: ctx.activeCampusId,
-        recipientLabel: 'all',
-        channel: 'in_app',
-        deliveryStatus: 'delivered',
-        eventCode: 'APPROVAL_DECISION',
-        title: notifTitle,
-        message: notifMessage,
-      });
-    });
-
-    await writeAuditLog({
-      organizationId: ctx.organizationId,
-      campusId: ctx.activeCampusId,
-      actorUserId: ctx.profileId,
-      actorName: ctx.fullName,
-      action: `APPROVAL_${String(queueType).toUpperCase()}_${String(decision).toUpperCase()}`,
-      module: queueType === 'expense' ? 'accounting' : queueType === 'admission' ? 'admissions' : 'governance',
-      tableName,
-      recordId: id,
-      previousValues: prevSnap,
-      newValues: nextSnap,
-    });
-
+    if (!id || (decision !== 'approved' && decision !== 'rejected')) throw new Refused(400, 'Valid item id and decision (approved | rejected) are required.');
+    if (!['leave', 'correction', 'expense', 'admission'].includes(queueType)) throw new Refused(400, 'Unsupported approval queue type.');
+    if (!UUID.test(String(id))) throw new Refused(404, 'Approval item not found.');
+    await decide(req.ctx!, queueType as QueueType, id, decision, typeof notes === 'string' && notes.trim() ? notes.trim() : null);
     res.json({ ok: true, id, queueType, decision });
-  } catch (err: any) {
-    if (err?.message === 'NOT_FOUND') {
-      res.status(404).json({ error: 'Approval item not found.' });
-      return;
-    }
-    if (err?.message === 'ALREADY_PAID') {
-      res.status(409).json({ error: 'This voucher has already been paid and posted to the ledger.' });
-      return;
-    }
-    console.error('Governance approval action error:', err);
-    res.status(500).json({ error: 'Unable to process approval decision.' });
+  } catch (err) {
+    sendError(res, err, 'Governance approval action error', 'Unable to process approval decision.');
   }
 });
 
@@ -1437,12 +1336,12 @@ operationsPortalsSettingsRouter.get('/governance/audit-logs', async (req: ErpReq
 
     const moduleFilter = typeof req.query.module === 'string' ? req.query.module.trim().toLowerCase() : 'all';
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
-    const limitNum = Math.min(250, Math.max(10, Number(req.query.limit || 120)));
+    const limitNum = Math.min(250, Math.max(10, Math.trunc(Number(req.query.limit)) || 120));
 
     const rows = await db
       .select()
       .from(auditLogs)
-      .where(eq(auditLogs.organizationId, ctx.organizationId))
+      .where(auditScope(ctx))
       .orderBy(desc(auditLogs.createdAt))
       .limit(limitNum);
 

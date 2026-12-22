@@ -1,4 +1,9 @@
 import { jsPDF } from 'jspdf';
+import { todayPK } from './today';
+
+/** YYYY-MM-DD of a moment on the Pakistan calendar. */
+export const datePK = (value: string | Date) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi' }).format(new Date(value));
 
 export interface DailyLedgerPdfEntry {
   txnDate: string;
@@ -63,7 +68,7 @@ export function exportDailyLedgerPdf(opts: ExportDailyLedgerPdfOptions): void {
     doc.setFont('courier', 'normal');
     doc.setFontSize(7.5);
     doc.text(`Page ${pageNum}`, pageW - margin, 10, { align: 'right' });
-    doc.text(`Generated ${new Date().toISOString().slice(0, 10)}`, pageW - margin, 15.2, { align: 'right' });
+    doc.text(`Generated ${todayPK()}`, pageW - margin, 15.2, { align: 'right' });
   };
 
   drawHeader(1);
@@ -138,7 +143,7 @@ export function exportDailyLedgerPdf(opts: ExportDailyLedgerPdfOptions): void {
       doc.setTextColor(71, 85, 105);
       doc.setFont('courier', 'normal');
       doc.setFontSize(6.8);
-      doc.text(String(row.txnDate).slice(0, 10), margin + 2, y + 4.3);
+      doc.text(datePK(row.txnDate), margin + 2, y + 4.3);
       doc.text(String(row.referenceNo || '').slice(0, 16), margin + 21, y + 4.3);
 
       doc.setTextColor(15, 23, 42);

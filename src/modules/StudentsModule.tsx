@@ -7,6 +7,7 @@ import {
   CreditCard,
   ArrowRightLeft,
   TrendingUp,
+  Pencil,
   Search,
   QrCode,
   FileDown,
@@ -19,10 +20,13 @@ import { exportStudentIdCardsPdf } from '../lib/idCardPdf';
 import { exportReportCardPdf, computeAttendanceSummaryFromLogs } from '../lib/reportCardPdf';
 import { useFormState } from '../lib/useFormState';
 
-export const StudentsModule: React.FC = () => {
+const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+
+const StudentsScreen: React.FC = () => {
   const {
     apiFetch,
     activeCampusId,
+    activeAcademicYearId,
     bootstrap,
     can,
     notify,
@@ -45,6 +49,7 @@ export const StudentsModule: React.FC = () => {
   const [bulkIdCardsOpen, setBulkIdCardsOpen] = useState(false);
   const [discOpen, setDiscOpen] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [csvText, setCsvText, resetCsvText] = useFormState('firstName,lastName,gender,dateOfBirth,guardianName,guardianPhone\nOmar,Farooq,male,2014-04-12,Farooq Ahmed,0300-1122334');
@@ -55,7 +60,12 @@ export const StudentsModule: React.FC = () => {
   const sectionMap = Object.fromEntries((bootstrap?.sections || []).map((s) => [s.id, s.name]));
   const schoolName = bootstrap?.organization?.name || 'TaleemCore School';
   const activeCampusName = bootstrap?.campuses.find((c) => c.id === activeCampusId)?.name || 'Main Campus';
-  const activeYearLabel = bootstrap?.academicYears.find((y: any) => y.isActive)?.name || bootstrap?.academicYears[0]?.name || 'AY 2026-27';
+  const academicYears: any[] = bootstrap?.academicYears || [];
+  const currentYear = academicYears.find((y) => y.id === activeAcademicYearId);
+  const activeYearLabel = currentYear?.name || '';
+  // Newest first, so the last one is the year right after the current one.
+  const laterYears = academicYears.filter((y) => currentYear && y.startDate > currentYear.startDate);
+  const discounts: any[] = bootstrap?.organization?.discounts || [];
 
   const [addForm, setAddForm, resetAddForm] = useFormState({
     firstName: '',
@@ -63,7 +73,7 @@ export const StudentsModule: React.FC = () => {
     gender: 'male',
     dateOfBirth: '2014-06-15',
     bFormNumber: '',
-    bloodGroup: 'B+',
+    bloodGroup: '',
     sectionId: campusSections[0]?.id || '',
     guardianName: '',
     guardianPhone: '',
@@ -72,8 +82,8 @@ export const StudentsModule: React.FC = () => {
   });
 
   const [promoteForm, setPromoteForm, resetPromoteForm] = useFormState({
-    targetSectionId: campusSections[0]?.id || '',
-    targetAcademicYearId: bootstrap?.academicYears[0]?.id || '',
+    targetSectionId: '',
+    targetAcademicYearId: '',
   });
 
   const [transferForm, setTransferForm, resetTransferForm] = useFormState({
@@ -83,6 +93,8 @@ export const StudentsModule: React.FC = () => {
     remarks: '',
   });
 
+  const [importSectionId, setImportSectionId] = useState('');
+  const [editForm, setEditForm] = useState<any | null>(null);
   const [discForm, setDiscForm] = useState({ title: '', severity: 'minor', action: 'Parent Intimation' });
 
   const loadDirectory = useCallback(async () => {
@@ -104,9 +116,10 @@ export const StudentsModule: React.FC = () => {
         setProfileData(res);
       } catch (err: any) {
         notify(err.message, 'error');
+        setSelectedStudentId(null);
       }
     },
-    [apiFetch, notify],
+    [apiFetch, notify, setSelectedStudentId],
   );
 
   useEffect(() => {
@@ -124,6 +137,7 @@ export const StudentsModule: React.FC = () => {
 
   const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     try {
       await apiFetch('/api/students', {
         method: 'POST',
@@ -135,6 +149,8 @@ export const StudentsModule: React.FC = () => {
       resetAddForm();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -149,10 +165,11 @@ export const StudentsModule: React.FC = () => {
       headers.forEach((h, i) => (obj[h] = vals[i] || ''));
       return obj;
     });
+    setSaving(true);
     try {
       const res = await apiFetch('/api/students/import', {
         method: 'POST',
-        body: JSON.stringify({ rows, sectionId: campusSections[0]?.id }),
+        body: JSON.stringify({ rows, sectionId: importSectionId }),
       });
       notify(`Imported ${res.imported} students.`);
       setImportOpen(false);
@@ -160,18 +177,24 @@ export const StudentsModule: React.FC = () => {
       resetCsvText();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
+  // Withdrawn and transferred students stay behind.
+  const promotableIds = studentsList.filter((s) => selectedIds.includes(s.id) && s.status === 'active').map((s) => s.id);
+
   const handlePromote = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     try {
       const res = await apiFetch('/api/students/promote', {
         method: 'POST',
         body: JSON.stringify({
-          studentIds: selectedIds,
-          targetSectionId: promoteForm.targetSectionId || campusSections[0]?.id,
-          targetAcademicYearId: promoteForm.targetAcademicYearId || bootstrap?.academicYears[0]?.id,
+          studentIds: promotableIds,
+          targetSectionId: promoteForm.targetSectionId,
+          targetAcademicYearId: promoteForm.targetAcademicYearId || laterYears[laterYears.length - 1]?.id,
         }),
       });
       notify(`Promoted ${res.promotedCount} students.`);
@@ -181,12 +204,15 @@ export const StudentsModule: React.FC = () => {
       resetPromoteForm();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profileData) return;
+    setSaving(true);
     try {
       await apiFetch(`/api/students/${profileData.student.id}/transfer`, {
         method: 'POST',
@@ -199,12 +225,48 @@ export const StudentsModule: React.FC = () => {
       resetTransferForm();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openEdit = (st: any) =>
+    setEditForm({
+      firstName: st.firstName,
+      lastName: st.lastName,
+      gender: st.gender,
+      dateOfBirth: st.dateOfBirth,
+      bFormNumber: st.bFormNumber || '',
+      bloodGroup: st.bloodGroup || '',
+      emergencyContact: st.emergencyContact,
+      city: st.city,
+      address: st.address,
+      concessionIds: st.concessionIds || [],
+    });
+
+  const handleEditStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profileData) return;
+    setSaving(true);
+    try {
+      await apiFetch(`/api/students/${profileData.student.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(editForm),
+      });
+      notify('Student details updated.');
+      setEditForm(null);
+      await Promise.all([loadProfile(profileData.student.id), loadDirectory()]);
+    } catch (err: any) {
+      notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleAddDisciplinary = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profileData) return;
+    setSaving(true);
     try {
       await apiFetch(`/api/students/${profileData.student.id}/disciplinary`, {
         method: 'POST',
@@ -216,6 +278,8 @@ export const StudentsModule: React.FC = () => {
       await loadProfile(profileData.student.id);
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -310,7 +374,7 @@ export const StudentsModule: React.FC = () => {
       { id: 'library', label: 'Library' },
       { id: 'documents', label: 'Documents' },
       { id: 'lifecycle', label: 'Discipline & Lifecycle' },
-    ];
+    ].filter((t) => t.id !== 'fees' || can('fees.view'));
 
     return (
       <div className="space-y-6">
@@ -350,6 +414,15 @@ export const StudentsModule: React.FC = () => {
               <CreditCard className="w-3.5 h-3.5" />
               Print ID Card
             </button>
+            {can('students.edit') && (
+              <button
+                onClick={() => openEdit(st)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                Edit Details
+              </button>
+            )}
             {can('students.edit') && (
               <button
                 onClick={() => setTransferOpen(true)}
@@ -402,6 +475,7 @@ export const StudentsModule: React.FC = () => {
               <div>
                 <div className="text-slate-400 uppercase font-semibold mb-2">Financial &amp; Concession Summary</div>
                 <dl className="space-y-2">
+                  {can('fees.view') && (<>
                   <div className="flex justify-between">
                     <dt className="text-slate-500">Total Billed</dt>
                     <dd className="font-mono font-semibold">
@@ -414,9 +488,10 @@ export const StudentsModule: React.FC = () => {
                       {formatPKR(profileData.invoices.reduce((s: number, i: any) => s + Number(i.paidAmount), 0))}
                     </dd>
                   </div>
+                  </>)}
                   <div className="flex justify-between">
                     <dt className="text-slate-500">Concessions</dt>
-                    <dd>{(st.concessionIds || []).length > 0 ? st.concessionIds.join(', ') : 'None'}</dd>
+                    <dd>{(st.concessionIds || []).map((id: string) => discounts.find((d) => d.id === id)?.name || id).join(', ') || 'None'}</dd>
                   </div>
                 </dl>
               </div>
@@ -512,10 +587,7 @@ export const StudentsModule: React.FC = () => {
                     profileData.enrollments?.[0];
                   const campusName =
                     bootstrap?.campuses.find((c) => c.id === profileData.student.campusId)?.name || 'Main Campus';
-                  const yearLabel =
-                    bootstrap?.academicYears.find((y: any) => y.isActive)?.name ||
-                    bootstrap?.academicYears[0]?.name ||
-                    'AY 2026-27';
+                  const yearLabel = academicYears.find((y) => y.id === currEnr?.academicYearId)?.name || activeYearLabel;
 
                   return (
                     <div key={rc.id} className="border border-slate-200 rounded p-4 space-y-3">
@@ -699,7 +771,7 @@ export const StudentsModule: React.FC = () => {
           <div className="max-w-sm mx-auto border-2 border-indigo-900 rounded-lg overflow-hidden bg-white">
             <div className="bg-indigo-900 text-white p-4 text-center">
               <div className="text-sm font-bold">{bootstrap?.organization?.name}</div>
-              <div className="text-[11px] opacity-80">STUDENT IDENTITY CARD · AY 2026-27</div>
+              <div className="text-[11px] opacity-80">STUDENT IDENTITY CARD · AY {activeYearLabel}</div>
             </div>
             <div className="p-5 space-y-4 text-xs">
               <div className="flex items-center justify-between gap-4">
@@ -782,9 +854,65 @@ export const StudentsModule: React.FC = () => {
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setTransferOpen(false)} className="px-4 py-2 border border-slate-200 rounded">Cancel</button>
-              <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Confirm Lifecycle Action</button>
+              <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded disabled:opacity-60">Confirm Lifecycle Action</button>
             </div>
           </form>
+        </Modal>
+
+        <Modal open={!!editForm} onClose={() => setEditForm(null)} title="Edit Student Details" wide>
+          {editForm && (
+            <form onSubmit={handleEditStudent} className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div><label className="block font-medium mb-1">First Name *</label><input required value={editForm.firstName} onChange={(e) => setEditForm({ ...editForm, firstName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div><label className="block font-medium mb-1">Last Name *</label><input required value={editForm.lastName} onChange={(e) => setEditForm({ ...editForm, lastName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div>
+                <label className="block font-medium mb-1">Gender</label>
+                <select value={editForm.gender} onChange={(e) => setEditForm({ ...editForm, gender: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+                  <option value="male">Male</option><option value="female">Female</option>
+                </select>
+              </div>
+              <div><label className="block font-medium mb-1">Date of Birth *</label><input type="date" required value={editForm.dateOfBirth} onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div><label className="block font-medium mb-1">NADRA B-Form</label><input placeholder="35202-xxxxxxx-x" value={editForm.bFormNumber} onChange={(e) => setEditForm({ ...editForm, bFormNumber: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div>
+                <label className="block font-medium mb-1">Blood Group</label>
+                <select value={editForm.bloodGroup} onChange={(e) => setEditForm({ ...editForm, bloodGroup: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+                  <option value="">Not known</option>
+                  {BLOOD_GROUPS.map((g) => <option key={g} value={g}>{g}</option>)}
+                </select>
+              </div>
+              <div><label className="block font-medium mb-1">Emergency Contact *</label><input required value={editForm.emergencyContact} onChange={(e) => setEditForm({ ...editForm, emergencyContact: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div><label className="block font-medium mb-1">City *</label><input required value={editForm.city} onChange={(e) => setEditForm({ ...editForm, city: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div className="sm:col-span-2"><label className="block font-medium mb-1">Address *</label><input required value={editForm.address} onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <fieldset className="sm:col-span-2">
+                <legend className="font-medium mb-1">Fee Concessions</legend>
+                {discounts.length === 0 && <p className="text-slate-500">No concessions are defined for this school.</p>}
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                  {discounts
+                    .filter((d) => d.isActive || editForm.concessionIds.includes(d.id))
+                    .map((d) => (
+                      <label key={d.id} className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editForm.concessionIds.includes(d.id)}
+                          onChange={(e) =>
+                            setEditForm({
+                              ...editForm,
+                              concessionIds: e.target.checked
+                                ? [...editForm.concessionIds, d.id]
+                                : editForm.concessionIds.filter((id: string) => id !== d.id),
+                            })
+                          }
+                        />
+                        {d.name}
+                      </label>
+                    ))}
+                </div>
+              </fieldset>
+              <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditForm(null)} className="px-4 py-2 border border-slate-200 rounded">Cancel</button>
+                <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded disabled:opacity-60">Save Changes</button>
+              </div>
+            </form>
+          )}
         </Modal>
 
         <Modal open={discOpen} onClose={() => setDiscOpen(false)} title="Log Disciplinary Note">
@@ -794,7 +922,7 @@ export const StudentsModule: React.FC = () => {
               <option value="minor">Minor</option><option value="moderate">Moderate</option><option value="major">Major</option>
             </select>
             <input required placeholder="Action taken" value={discForm.action} onChange={(e) => setDiscForm({ ...discForm, action: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
-            <div className="flex justify-end gap-2"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white rounded font-semibold">Save Record</button></div>
+            <div className="flex justify-end gap-2"><button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white rounded font-semibold disabled:opacity-60">Save Record</button></div>
           </form>
         </Modal>
       </div>
@@ -978,7 +1106,7 @@ export const StudentsModule: React.FC = () => {
           <div><label className="block font-medium mb-1">Last Name *</label><input required value={addForm.lastName} onChange={(e) => setAddForm({ ...addForm, lastName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
           <div>
             <label className="block font-medium mb-1">Class &amp; Section *</label>
-            <select value={addForm.sectionId} onChange={(e) => setAddForm({ ...addForm, sectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            <select required value={addForm.sectionId || campusSections[0]?.id || ''} onChange={(e) => setAddForm({ ...addForm, sectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
               {campusSections.map((sec) => (
                 <option key={sec.id} value={sec.id}>{classMap[sec.classId]} — {sec.name}</option>
               ))}
@@ -990,13 +1118,20 @@ export const StudentsModule: React.FC = () => {
               <option value="male">Male</option><option value="female">Female</option>
             </select>
           </div>
-          <div><label className="block font-medium mb-1">Date of Birth</label><input type="date" value={addForm.dateOfBirth} onChange={(e) => setAddForm({ ...addForm, dateOfBirth: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+          <div><label className="block font-medium mb-1">Date of Birth *</label><input type="date" required value={addForm.dateOfBirth} onChange={(e) => setAddForm({ ...addForm, dateOfBirth: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
           <div><label className="block font-medium mb-1">NADRA B-Form</label><input placeholder="35202-xxxxxxx-x" value={addForm.bFormNumber} onChange={(e) => setAddForm({ ...addForm, bFormNumber: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+          <div>
+            <label className="block font-medium mb-1">Blood Group</label>
+            <select value={addForm.bloodGroup} onChange={(e) => setAddForm({ ...addForm, bloodGroup: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+              <option value="">Not known</option>
+              {BLOOD_GROUPS.map((g) => <option key={g} value={g}>{g}</option>)}
+            </select>
+          </div>
           <div><label className="block font-medium mb-1">Guardian Name *</label><input required value={addForm.guardianName} onChange={(e) => setAddForm({ ...addForm, guardianName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
           <div><label className="block font-medium mb-1">Guardian Phone *</label><input required value={addForm.guardianPhone} onChange={(e) => setAddForm({ ...addForm, guardianPhone: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setAddOpen(false)} className="px-4 py-2 border border-slate-200 rounded">Cancel</button>
-            <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Enroll Student</button>
+            <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded disabled:opacity-60">Enroll Student</button>
           </div>
         </form>
       </Modal>
@@ -1004,37 +1139,56 @@ export const StudentsModule: React.FC = () => {
       <Modal open={importOpen} onClose={() => setImportOpen(false)} title="Bulk CSV Student Import" wide>
         <form onSubmit={handleBulkImport} className="space-y-3 text-xs">
           <p className="text-slate-600">Paste CSV rows with header: <code className="font-mono">firstName,lastName,gender,dateOfBirth,guardianName,guardianPhone</code></p>
+          <div>
+            <label className="block font-medium mb-1">Class &amp; Section for these students *</label>
+            <select required value={importSectionId} onChange={(e) => setImportSectionId(e.target.value)} className="w-full border border-slate-200 rounded px-3 py-2">
+              <option value="">Select section...</option>
+              {campusSections.map((s) => (
+                <option key={s.id} value={s.id}>{classMap[s.classId]} — {s.name}</option>
+              ))}
+            </select>
+          </div>
           <textarea rows={6} value={csvText} onChange={(e) => setCsvText(e.target.value)} className="w-full border border-slate-200 rounded p-3 font-mono" />
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setImportOpen(false)} className="px-4 py-2 border border-slate-200 rounded">Cancel</button>
-            <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Import Students</button>
+            <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded disabled:opacity-60">Import Students</button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={promoteOpen} onClose={() => setPromoteOpen(false)} title={`Promote ${selectedIds.length} Selected Students`}>
+      <Modal open={promoteOpen} onClose={() => setPromoteOpen(false)} title={`Promote ${promotableIds.length} Selected Students`}>
+        {laterYears.length === 0 ? (
+          <p className="text-xs text-slate-600">
+            Students are promoted into a later academic year, and there is none after {activeYearLabel || 'the current one'} yet. Add it first under Academics, Academic Calendar.
+          </p>
+        ) : (
         <form onSubmit={handlePromote} className="space-y-4 text-xs">
           <div>
             <label className="block font-medium mb-1">Target Academic Year</label>
-            <select value={promoteForm.targetAcademicYearId} onChange={(e) => setPromoteForm({ ...promoteForm, targetAcademicYearId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
-              {(bootstrap?.academicYears || []).map((y) => (
+            <select value={promoteForm.targetAcademicYearId || laterYears[laterYears.length - 1].id} onChange={(e) => setPromoteForm({ ...promoteForm, targetAcademicYearId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+              {laterYears.map((y) => (
                 <option key={y.id} value={y.id}>{y.name}</option>
               ))}
             </select>
           </div>
           <div>
             <label className="block font-medium mb-1">Target Class &amp; Section</label>
-            <select value={promoteForm.targetSectionId} onChange={(e) => setPromoteForm({ ...promoteForm, targetSectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            <select required value={promoteForm.targetSectionId} onChange={(e) => setPromoteForm({ ...promoteForm, targetSectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+              <option value="">Select section...</option>
               {campusSections.map((s) => (
                 <option key={s.id} value={s.id}>{classMap[s.classId]} — {s.name}</option>
               ))}
             </select>
           </div>
+          {promotableIds.length < selectedIds.length && (
+            <p className="text-slate-500">{selectedIds.length - promotableIds.length} selected student(s) are not active and will be left out.</p>
+          )}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setPromoteOpen(false)} className="px-4 py-2 border border-slate-200 rounded">Cancel</button>
-            <button type="submit" className="px-4 py-2 bg-emerald-700 text-white font-semibold rounded">Confirm Promotion</button>
+            <button type="submit" disabled={saving || promotableIds.length === 0} className="px-4 py-2 bg-emerald-700 text-white font-semibold rounded disabled:opacity-60">Confirm Promotion</button>
           </div>
         </form>
+        )}
       </Modal>
 
       {/* Bulk Student QR ID Card Print Sheet */}
@@ -1068,7 +1222,7 @@ export const StudentsModule: React.FC = () => {
                   <div className="text-xs font-bold">{bootstrap?.organization?.name}</div>
                   <div className="text-[10px] opacity-80">STUDENT IDENTITY CARD</div>
                 </div>
-                <span className="font-mono text-[10px] opacity-90">AY 2026-27</span>
+                <span className="font-mono text-[10px] opacity-90">AY {activeYearLabel}</span>
               </div>
               <div className="p-4 flex items-center justify-between gap-3 text-xs">
                 <div className="space-y-1 min-w-0">
@@ -1092,4 +1246,10 @@ export const StudentsModule: React.FC = () => {
       </PrintSheetModal>
     </div>
   );
+};
+
+/** A new campus or academic year starts the screen afresh, so no form keeps a class or section of the old one. */
+export const StudentsModule: React.FC = () => {
+  const { activeCampusId, activeAcademicYearId } = useErp();
+  return <StudentsScreen key={`${activeCampusId}|${activeAcademicYearId}`} />;
 };

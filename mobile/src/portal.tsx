@@ -1,14 +1,21 @@
 import { useQuery } from '@tanstack/react-query';
+import { useEffect } from 'react';
 import { View } from 'react-native';
+import { ApiError } from './api';
 import { api } from './client';
 import { useSession } from './session';
 import { Button, Card, styles } from './ui';
 
 /** The role's aggregate feed. For students and parents, `student` is the person being viewed. */
 export function usePortal() {
-  const { uid, role, campusId, childId } = useSession();
+  const { uid, role, campusId, childId, setChildId } = useSession();
   const path = role === 'parent' ? `/mobile/parent${childId ? `?studentId=${childId}` : ''}` : `/mobile/${role}`;
   const query = useQuery({ queryKey: [uid, 'portal', path, campusId], queryFn: () => api(path, { campusId }) });
+  // The picked child was unlinked from this parent: go back to the first one.
+  const denied = query.error instanceof ApiError && query.error.status === 403;
+  useEffect(() => {
+    if (denied && childId) setChildId(undefined);
+  }, [denied, childId, setChildId]);
   const student = role === 'parent' ? query.data?.selected : role === 'student' ? query.data : undefined;
   return { query, data: query.data, student: student?.student ? student : undefined };
 }

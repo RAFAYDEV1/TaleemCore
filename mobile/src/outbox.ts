@@ -45,7 +45,7 @@ export function createOutbox(storage: Storage, send: (item: OutboxItem) => Promi
             await send(item);
           } catch (err) {
             // A 4xx will never succeed, so drop it and tell the user. Anything else: keep and retry later.
-            const permanent = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 429;
+            const permanent = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 429 && err.code !== 'PASSWORD_CHANGE_REQUIRED';
             if (!permanent) break;
             rejected.push((err as ApiError).message);
           }

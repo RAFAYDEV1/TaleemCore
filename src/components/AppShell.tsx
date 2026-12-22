@@ -431,7 +431,7 @@ export const AppShell: React.FC<{ children: React.ReactNode; onCreateSchool: () 
   const visibleNav = NAV_ITEMS.filter((item) => !(isDemoGuest() && item.group === 'Portals')).filter((item) =>
     item.anyPermissions ? item.anyPermissions.some((p) => can(p)) : can(item.permission),
   );
-  const unreadCount = (bootstrap.notifications || []).filter((n) => !n.isRead).length;
+  const unreadCount = bootstrap.unreadCount ?? (bootstrap.notifications || []).filter((n) => !n.isRead).length;
   const activeCampus = bootstrap.campuses.find((c) => c.id === activeCampusId);
 
   const handleMarkRead = async (id: string) => {

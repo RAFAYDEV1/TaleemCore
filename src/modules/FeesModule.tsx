@@ -12,7 +12,15 @@ interface ExtraFeeItem {
   amount: string;
 }
 
+const TYPE_PREFIX = { monthly: 'CH', exam: 'EX', admission: 'AD', custom: 'CU' };
+
+/** Remounts on a campus or year change, so no class, section or structure of the old one survives. */
 export const FeesModule: React.FC = () => {
+  const { activeCampusId, activeAcademicYearId } = useErp();
+  return <FeesScreen key={`${activeCampusId}|${activeAcademicYearId}`} />;
+};
+
+const FeesScreen: React.FC = () => {
   const { apiFetch, activeCampusId, bootstrap, can, notify } = useErp();
   const [data, setData] = useState<any>(null);
   const [gatewayData, setGatewayData] = useState<any>(null);
@@ -42,6 +50,7 @@ export const FeesModule: React.FC = () => {
   const [printChallans, setPrintChallans] = useState<any[]>([]);
   const [printReceipt, setPrintReceipt] = useState<any | null>(null);
   const [structModalOpen, setStructModalOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const [genForm, setGenForm, resetGenForm] = useFormState({
     challanType: 'monthly' as 'monthly' | 'exam' | 'admission' | 'custom',
@@ -163,7 +172,11 @@ export const FeesModule: React.FC = () => {
 
     const billedSet = new Set(
       (data.invoices || [])
-        .filter((inv: any) => inv.billingMonth === genForm.billingMonth)
+        .filter(
+          (inv: any) =>
+            inv.billingMonth.slice(0, 7) === genForm.billingMonth.slice(0, 7) &&
+            inv.invoiceNumber.startsWith(`${TYPE_PREFIX[genForm.challanType]}-`),
+        )
         .map((inv: any) => inv.studentId),
     );
 
@@ -231,8 +244,10 @@ export const FeesModule: React.FC = () => {
           res.skipped > 0 ? ` (${res.skipped} already billed skipped)` : ''
         }.`,
       );
-      await load();
+      // Reset first: load() then picks the default fee structure again.
       resetGenForm();
+      setExtraItems([]);
+      await load();
     } catch (err: any) {
       notify(err.message, 'error');
     } finally {
@@ -242,6 +257,7 @@ export const FeesModule: React.FC = () => {
 
   const handleCreateStructure = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     try {
       await apiFetch('/api/fees/structures', {
         method: 'POST',
@@ -272,22 +288,28 @@ export const FeesModule: React.FC = () => {
       await load();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleVoidChallan = async (inv: any) => {
+    setSaving(true);
     try {
       await apiFetch(`/api/fees/challans/${inv.id}`, { method: 'DELETE' });
       notify(`Removed unpaid challan ${inv.invoiceNumber}.`);
       await load();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleCollectPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payTarget) return;
+    setSaving(true);
     try {
       const res = await apiFetch(`/api/fees/challans/${payTarget.id}/pay`, {
         method: 'POST',
@@ -302,6 +324,8 @@ export const FeesModule: React.FC = () => {
       resetPayForm();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -395,6 +419,9 @@ export const FeesModule: React.FC = () => {
 
   if (!data) return <div className="text-sm text-slate-500">Loading fee ledger...</div>;
 
+  // The server settles an online payment only where a gateway is live.
+  const payOnline = Boolean(data.onlinePaymentsLive);
+  const depositAccounts = data.accounts.filter((a: any) => a.accountType !== 'petty_cash');
   const totalBilled = data.invoices.reduce((s: number, i: any) => s + Number(i.totalAmount), 0);
   const totalCollected = data.invoices.reduce((s: number, i: any) => s + Number(i.paidAmount), 0);
   const defaulters = data.invoices.filter((i: any) => i.status === 'overdue' || i.status === 'unpaid' || i.status === 'partial');
@@ -794,7 +821,7 @@ export const FeesModule: React.FC = () => {
           {tab === 'challans' && (
             <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5">
-                {['all', 'unpaid', 'partial', 'overdue', 'paid'].map((st) => (
+                {['all', 'unpaid', 'partial', 'overdue', 'paid', 'void'].map((st) => (
                   <button
                     key={st}
                     onClick={() => setFilterStatus(st)}
@@ -858,7 +885,7 @@ export const FeesModule: React.FC = () => {
                         <button onClick={() => setPrintChallans([inv])} className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 rounded hover:bg-slate-50 cursor-pointer">
                           <Printer className="w-3.5 h-3.5" /> Challan
                         </button>
-                        {bal > 0 && (
+                        {bal > 0 && payOnline && (
                           <button
                             onClick={() => openOnlineCheckout(inv, 'jazzcash')}
                             className="inline-flex items-center gap-1 px-2.5 py-1 border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold rounded hover:bg-emerald-100 cursor-pointer"
@@ -870,18 +897,19 @@ export const FeesModule: React.FC = () => {
                           <button
                             onClick={() => {
                               setPayTarget(inv);
-                              setPayForm({ amount: String(bal), paymentMethod: 'cash', accountId: data.accounts[0]?.id || '', notes: '' });
+                              setPayForm({ amount: String(bal), paymentMethod: 'cash', accountId: depositAccounts[0]?.id || '', notes: '' });
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-800 text-white font-semibold rounded hover:bg-indigo-900 cursor-pointer"
                           >
                             <CreditCard className="w-3.5 h-3.5" /> Collect
                           </button>
                         )}
-                        {Number(inv.paidAmount) === 0 && can('fees.manage') && (
+                        {Number(inv.paidAmount) === 0 && inv.status !== 'void' && can('fees.manage') && (
                           <button
+                            disabled={saving}
                             onClick={() => handleVoidChallan(inv)}
                             title="Void unpaid challan"
-                            className="inline-flex items-center p-1.5 border border-slate-200 text-slate-400 hover:text-rose-700 hover:border-rose-200 rounded cursor-pointer"
+                            className="inline-flex items-center p-1.5 border border-slate-200 text-slate-400 hover:text-rose-700 hover:border-rose-200 disabled:opacity-50 rounded cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -898,6 +926,11 @@ export const FeesModule: React.FC = () => {
 
       {tab === 'gateways' && (
         <div className="space-y-6 text-xs">
+          {!payOnline && (
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded text-amber-900">
+              Online payments are not connected for this school yet. Record JazzCash, Easypaisa and bank payments with &ldquo;Collect&rdquo; on the challan.
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <KpiCard
               label="Online Gateway Collections"
@@ -926,7 +959,9 @@ export const FeesModule: React.FC = () => {
               { id: 'jazzcash', name: 'JazzCash', subtitle: 'Mobile Account (MWallet) & Debit/Credit Card', enabled: true, settlementTarget: 'JazzCash Merchant Wallet' },
               { id: 'easypaisa', name: 'Easypaisa', subtitle: 'Easypaisa Mobile Account (MA) & OTC Token', enabled: true, settlementTarget: 'Easypaisa Merchant Wallet' },
               { id: '1bill', name: '1-Bill / 1Link', subtitle: '20-Digit Consumer ID via Any Pakistani Bank App or Raast', enabled: true, settlementTarget: '1-Bill / 1Link Collection Account' },
-            ]).map((prov: any) => (
+            ]).map((prov: any) => {
+              const live = payOnline || prov.liveLinked;
+              return (
               <div key={prov.id} className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -936,13 +971,13 @@ export const FeesModule: React.FC = () => {
                     </div>
                     <p className="text-slate-500 mt-0.5">{prov.subtitle}</p>
                   </div>
-                  <span className={`font-mono text-[10px] font-semibold px-2 py-0.5 rounded border whitespace-nowrap ${prov.enabled ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
-                    {prov.enabled ? 'ACTIVE' : 'DISABLED'}
+                  <span className={`font-mono text-[10px] font-semibold px-2 py-0.5 rounded border whitespace-nowrap ${live && prov.enabled ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                    {!live ? 'NOT CONNECTED' : prov.enabled ? 'ACTIVE' : 'DISABLED'}
                   </span>
                 </div>
                 <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500">Ledger: <strong className="text-slate-700">{prov.settlementTarget}</strong></span>
-                  {can('fees.manage') && (
+                  {live && can('fees.manage') && (
                     <button
                       type="button"
                       disabled={togglingProvider === prov.id}
@@ -954,7 +989,8 @@ export const FeesModule: React.FC = () => {
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -964,7 +1000,7 @@ export const FeesModule: React.FC = () => {
                   <Search className="w-4 h-4 text-indigo-700" /> 1-Bill / 1Link Consumer ID Bill Inquiry
                 </h3>
                 <p className="text-slate-500 mt-0.5">
-                  Verify any 20-digit 1-Bill Consumer ID or Challan Number and settle immediately via JazzCash, Easypaisa, or 1-Bill.
+                  Look up any 20-digit 1-Bill Consumer ID or Challan Number{payOnline ? ' and settle it via JazzCash, Easypaisa, or 1-Bill' : ''}.
                 </p>
               </div>
               <form onSubmit={handleOneBillInquiry} className="flex gap-2">
@@ -1003,7 +1039,7 @@ export const FeesModule: React.FC = () => {
               {oneBillResult && (
                 <div className="p-4 bg-indigo-50/50 border border-indigo-200 rounded-md space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-indigo-950">{oneBillResult.consumerId}</span>
+                    <span className="font-mono font-bold text-indigo-950">{oneBillResult.consumerId || oneBillResult.invoiceNumber}</span>
                     <span className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded border ${oneBillResult.billStatusCode === 'P' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'}`}>
                       1LINK STATUS: {oneBillResult.billStatusCode === 'P' ? 'PAID (P)' : 'UNPAID (U)'}
                     </span>
@@ -1014,7 +1050,7 @@ export const FeesModule: React.FC = () => {
                     <div><span className="text-slate-500">Due Date:</span> <strong className="font-mono">{formatDateShort(oneBillResult.dueDate)}</strong></div>
                     <div><span className="text-slate-500">Payable:</span> <strong className="font-mono text-indigo-900">{formatPKR(oneBillResult.payableAmount)}</strong></div>
                   </div>
-                  {oneBillResult.payableAmount > 0 && (
+                  {oneBillResult.payableAmount > 0 && payOnline && (
                     <button
                       type="button"
                       onClick={() =>
@@ -1063,7 +1099,7 @@ export const FeesModule: React.FC = () => {
                   {!(gatewayData?.transactions?.length > 0) ? (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-slate-500">
-                        No JazzCash, Easypaisa, or 1-Bill transactions recorded yet. Click &ldquo;Pay Online&rdquo; on any unpaid challan to process an online fee payment.
+                        No JazzCash, Easypaisa, or 1-Bill transactions recorded yet.{payOnline ? ' Click “Pay Online” on any unpaid challan to process an online fee payment.' : ''}
                       </td>
                     </tr>
                   ) : (
@@ -1123,9 +1159,11 @@ export const FeesModule: React.FC = () => {
                   <td className="py-3 px-4 font-mono">{formatDateShort(p.paymentDate)}</td>
                   <td className="py-3 px-4"><StatusLabel status={p.status} /></td>
                   <td className="py-3 px-4 text-right">
-                    <button onClick={() => setPrintReceipt(p)} className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 rounded cursor-pointer">
-                      <Receipt className="w-3.5 h-3.5" /> Receipt
-                    </button>
+                    {p.status === 'verified' && (
+                      <button onClick={() => setPrintReceipt(p)} className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 rounded cursor-pointer">
+                        <Receipt className="w-3.5 h-3.5" /> Receipt
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -1224,6 +1262,7 @@ export const FeesModule: React.FC = () => {
                 <label className="text-slate-500 font-medium">As-Of Date:</label>
                 <input
                   type="date"
+                  max={todayPK()}
                   value={lateAsOfDate}
                   onChange={(e) => setLateAsOfDate(e.target.value)}
                   className="border border-slate-200 rounded px-2.5 py-1.5 font-mono"
@@ -1232,7 +1271,7 @@ export const FeesModule: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleApplyLateFees}
-                    disabled={applyingLateFees || !(latePreview?.eligible?.length > 0)}
+                    disabled={applyingLateFees || lateAsOfDate > todayPK() || !(latePreview?.eligible?.length > 0)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white font-semibold rounded cursor-pointer"
                   >
                     <Clock className="w-3.5 h-3.5" />
@@ -1265,7 +1304,7 @@ export const FeesModule: React.FC = () => {
                   ) : latePreview.eligible.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="py-8 text-center text-slate-500">
-                        No overdue challans without a late fine found as of <span className="font-mono">{lateAsOfDate}</span>. Try choosing a future As-Of Date to test upcoming late surcharges.
+                        No overdue challans without a late fine found as of <span className="font-mono">{lateAsOfDate}</span>.
                       </td>
                     </tr>
                   ) : (
@@ -1329,7 +1368,7 @@ export const FeesModule: React.FC = () => {
             )}
           </div>
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4 text-xs">
-            <h3 className="text-sm font-semibold text-slate-900">Concessions &amp; Pakistan Payment Gateways</h3>
+            <h3 className="text-sm font-semibold text-slate-900">Concessions{payOnline ? ' & Pakistan Payment Gateways' : ''}</h3>
             <div className="space-y-2">
               {data.discounts.map((d: any) => (
                 <div key={d.id} className="flex justify-between p-2.5 bg-slate-50 border border-slate-200 rounded">
@@ -1338,7 +1377,7 @@ export const FeesModule: React.FC = () => {
                 </div>
               ))}
             </div>
-            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded space-y-2">
+            {payOnline && <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2 font-semibold text-emerald-950">
                   <CheckCircle2 className="w-4 h-4 text-emerald-700" /> JazzCash · Easypaisa · 1-Bill / 1Link Active
@@ -1354,7 +1393,7 @@ export const FeesModule: React.FC = () => {
               <p className="text-emerald-900">
                 Every generated fee challan automatically receives a 20-digit 1-Bill Consumer ID and supports instant online collection via JazzCash, Easypaisa, and 1-Bill bank apps.
               </p>
-            </div>
+            </div>}
           </div>
         </div>
       )}
@@ -1450,7 +1489,7 @@ export const FeesModule: React.FC = () => {
             ))}
           </div>
           <div className="flex justify-end pt-2">
-            <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer">
+            <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 disabled:opacity-50 text-white font-semibold rounded cursor-pointer">
               Save Fee Structure
             </button>
           </div>
@@ -1464,7 +1503,7 @@ export const FeesModule: React.FC = () => {
               <div className="font-semibold">{payTarget.studentName} · {payTarget.invoiceNumber}</div>
               <div className="font-mono text-slate-600 mt-0.5">Remaining Balance: {formatPKR(Number(payTarget.totalAmount) - Number(payTarget.paidAmount))}</div>
             </div>
-            <div><label className="block font-medium mb-1">Amount (PKR)</label><input type="number" required value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2 font-mono" /></div>
+            <div><label className="block font-medium mb-1">Amount (PKR)</label><input type="number" required min="0.01" step="0.01" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2 font-mono" /></div>
             <div>
               <label className="block font-medium mb-1">Payment Method</label>
               <select value={payForm.paymentMethod} onChange={(e) => setPayForm({ ...payForm, paymentMethod: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
@@ -1479,11 +1518,11 @@ export const FeesModule: React.FC = () => {
             <div>
               <label className="block font-medium mb-1">Deposit To Account</label>
               <select value={payForm.accountId} onChange={(e) => setPayForm({ ...payForm, accountId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
-                {data.accounts.map((a: any) => <option key={a.id} value={a.id}>{a.accountName}</option>)}
+                {depositAccounts.map((a: any) => <option key={a.id} value={a.id}>{a.accountName}</option>)}
               </select>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-              <button
+              {payOnline && <button
                 type="button"
                 onClick={() => {
                   const target = payTarget;
@@ -1500,8 +1539,8 @@ export const FeesModule: React.FC = () => {
                 className="inline-flex items-center gap-1 text-emerald-700 font-semibold hover:underline cursor-pointer"
               >
                 <Smartphone className="w-3.5 h-3.5" /> Launch JazzCash / Easypaisa / 1-Bill Checkout
-              </button>
-              <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer">Confirm Counter Payment</button>
+              </button>}
+              <button type="submit" disabled={saving} className="ml-auto px-4 py-2 bg-indigo-800 disabled:opacity-50 text-white font-semibold rounded cursor-pointer">{saving ? 'Saving...' : 'Confirm Counter Payment'}</button>
             </div>
           </form>
         )}

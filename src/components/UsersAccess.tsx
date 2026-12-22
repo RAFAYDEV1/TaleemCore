@@ -12,7 +12,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
   const { apiFetch, notify } = useErp();
   const [users, setUsers] = useState<any[] | null>(null);
   const [records, setRecords] = useState<Record<string, { id: string; name: string; profileIds: string[] }[]>>({ parent: [], student: [], staff: [] });
-  const [form, setForm, resetForm] = useFormState({ fullName: '', email: '', roleCode: 'teacher', campusIds: [] as string[] });
+  const [form, setForm, resetForm] = useFormState({ fullName: '', email: '', roleCode: 'teacher', campusIds: campuses.length === 1 ? [campuses[0].id as string] : [] });
   const [removing, setRemoving] = useState<any | null>(null);
   const assignable = roles.filter((r) => r.code !== 'super_admin');
 
@@ -80,6 +80,24 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
     );
   };
 
+  const campusCell = (u: any) => {
+    const mine = campuses.map((c) => c.id).filter((id) => u.campusAccessIds?.includes(id));
+    return campuses.map((c) => {
+      const checked = mine.includes(c.id);
+      return (
+        <label key={c.id} className="flex items-center gap-1.5 whitespace-nowrap">
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={checked && mine.length === 1 && u.roleCode !== 'school_admin'} // every other role needs a campus
+            onChange={() => patch(u.id, { campusIds: checked ? mine.filter((id) => id !== c.id) : [...mine, c.id] })}
+          />
+          {c.name}
+        </label>
+      );
+    });
+  };
+
   const invite = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -122,11 +140,11 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
         <table className="w-full text-left">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-              <th className="py-2.5 px-4">Name</th><th className="py-2.5 px-4">Email</th><th className="py-2.5 px-4">Role</th><th className="py-2.5 px-4">School record</th><th className="py-2.5 px-4">Status</th><th className="py-2.5 px-4" />
+              <th className="py-2.5 px-4">Name</th><th className="py-2.5 px-4">Email</th><th className="py-2.5 px-4">Role</th><th className="py-2.5 px-4">Campuses</th><th className="py-2.5 px-4">School record</th><th className="py-2.5 px-4">Status</th><th className="py-2.5 px-4" />
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {!users && <tr><td className="py-3 px-4 text-slate-500" colSpan={6}>Loading…</td></tr>}
+            {!users && <tr><td className="py-3 px-4 text-slate-500" colSpan={7}>Loading…</td></tr>}
             {users?.map((u) => (
               <tr key={u.id}>
                 <td className="py-2.5 px-4 font-semibold">{u.fullName}</td>
@@ -151,6 +169,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
                     {assignable.map((r) => <option key={r.code} value={r.code}>{r.name}</option>)}
                   </select>
                 </td>
+                <td className="py-2.5 px-4">{campusCell(u)}</td>
                 <td className="py-2.5 px-4">{linkCell(u)}</td>
                 <td className="py-2.5 px-4">{!u.isActive ? 'Deactivated' : u.hasLoggedIn ? 'Active' : 'Invited'}</td>
                 <td className="py-2.5 px-4 text-right whitespace-nowrap">

@@ -5,7 +5,7 @@ import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, KpiCard } from '../components/UiPrimitives';
 import { formatDateShort, formatPKR } from '../lib/formatters';
 
-export const AdmissionsModule: React.FC = () => {
+const AdmissionsScreen: React.FC = () => {
   const { apiFetch, activeCampusId, bootstrap, can, notify, setActiveModule, setSelectedStudentId } = useErp();
   const [applications, setApplications] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -13,6 +13,7 @@ export const AdmissionsModule: React.FC = () => {
   const [addOpen, setAddOpen] = useState(false);
   const [enrollTarget, setEnrollTarget] = useState<any | null>(null);
   const [enrollSectionId, setEnrollSectionId] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const campusClasses = (bootstrap?.classes || []).filter((c) => c.campusId === activeCampusId);
   const campusSections = (bootstrap?.sections || []).filter((s) => s.campusId === activeCampusId);
@@ -52,6 +53,7 @@ export const AdmissionsModule: React.FC = () => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     try {
       await apiFetch('/api/admissions', {
         method: 'POST',
@@ -63,25 +65,31 @@ export const AdmissionsModule: React.FC = () => {
       await load();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleStatusUpdate = async (id: string, status: string, admissionFeePaid?: boolean) => {
+    setSaving(true);
     try {
       await apiFetch(`/api/admissions/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ status, ...(typeof admissionFeePaid === 'boolean' ? { admissionFeePaid } : {}) }),
       });
-      notify(`Application marked as ${status.replace('_', ' ')}.`);
+      notify(admissionFeePaid ? 'Admission fee marked as paid.' : `Application marked as ${status.replace('_', ' ')}.`);
       await load();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleEnroll = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!enrollTarget || !enrollSectionId) return;
+    setSaving(true);
     try {
       const res = await apiFetch(`/api/admissions/${enrollTarget.id}/convert`, {
         method: 'POST',
@@ -94,6 +102,8 @@ export const AdmissionsModule: React.FC = () => {
       setActiveModule('students');
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -196,6 +206,15 @@ export const AdmissionsModule: React.FC = () => {
                       <div className={app.admissionFeePaid ? 'text-emerald-700' : 'text-amber-700'}>
                         {app.admissionFeePaid ? 'Paid' : 'Unpaid'}
                       </div>
+                      {can('admissions.manage') && !app.admissionFeePaid && app.status !== 'enrolled' && app.status !== 'rejected' && (
+                        <button
+                          onClick={() => handleStatusUpdate(app.id, app.status, true)}
+                          disabled={saving}
+                          className="font-sans text-indigo-800 hover:underline cursor-pointer disabled:opacity-60"
+                        >
+                          Mark paid
+                        </button>
+                      )}
                     </td>
                     <td className="py-3 px-4">
                       <StatusLabel status={app.status} />
@@ -205,8 +224,9 @@ export const AdmissionsModule: React.FC = () => {
                         <>
                           {app.status !== 'approved' && (
                             <button
-                              onClick={() => handleStatusUpdate(app.id, 'approved', true)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer"
+                              onClick={() => handleStatusUpdate(app.id, 'approved')}
+                              disabled={saving}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer disabled:opacity-60"
                             >
                               <CheckCircle className="w-3.5 h-3.5" />
                               Approve
@@ -228,7 +248,8 @@ export const AdmissionsModule: React.FC = () => {
                           {app.status !== 'rejected' && (
                             <button
                               onClick={() => handleStatusUpdate(app.id, 'rejected')}
-                              className="px-2 py-1 text-xs text-rose-700 hover:bg-rose-50 rounded cursor-pointer"
+                              disabled={saving}
+                              className="px-2 py-1 text-xs text-rose-700 hover:bg-rose-50 rounded cursor-pointer disabled:opacity-60"
                             >
                               Reject
                             </button>
@@ -358,7 +379,7 @@ export const AdmissionsModule: React.FC = () => {
             <button type="button" onClick={() => setAddOpen(false)} className="px-4 py-2 border border-slate-200 rounded">
               Cancel
             </button>
-            <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded hover:bg-indigo-900">
+            <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded hover:bg-indigo-900 disabled:opacity-60">
               Save Application
             </button>
           </div>
@@ -395,7 +416,7 @@ export const AdmissionsModule: React.FC = () => {
               <button type="button" onClick={() => setEnrollTarget(null)} className="px-4 py-2 border border-slate-200 rounded">
                 Cancel
               </button>
-              <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">
+              <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded disabled:opacity-60">
                 Confirm &amp; Generate Admission No
               </button>
             </div>
@@ -404,4 +425,10 @@ export const AdmissionsModule: React.FC = () => {
       </Modal>
     </div>
   );
+};
+
+/** A new campus or academic year starts the screen afresh, so no form keeps a class or section of the old one. */
+export const AdmissionsModule: React.FC = () => {
+  const { activeCampusId, activeAcademicYearId } = useErp();
+  return <AdmissionsScreen key={`${activeCampusId}|${activeAcademicYearId}`} />;
 };

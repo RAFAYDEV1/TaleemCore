@@ -5,7 +5,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { setStatusBarStyle, StatusBar } from 'expo-status-bar';
 import { ComponentProps, ComponentRef, createContext, ReactNode, Ref, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
-  Animated, KeyboardAvoidingView, Platform, Pressable, RefreshControl, StyleSheet,
+  Alert, Animated, KeyboardAvoidingView, Platform, Pressable, RefreshControl, StyleSheet,
   Text as NativeText, TextInput, TextInputProps, TextProps, TextStyle, View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -214,18 +214,18 @@ export const Stat = ({ icon, label, value, tone = 'primary', onPress }: { icon: 
   </Pressable>
 );
 
-export function Ring({ percent, tone = 'ok', size = 96 }: { percent: number; tone?: AnyTone; size?: number }) {
+export function Ring({ percent, tone = 'ok', size = 96 }: { percent: number | null; tone?: AnyTone; size?: number }) {
   const stroke = 10;
   const r = (size - stroke) / 2;
   const length = 2 * Math.PI * r;
   const filled = Math.min(100, Math.max(0, Number(percent) || 0));
   return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} accessible accessibilityLabel={`${filled} percent`}>
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} accessible accessibilityLabel={percent == null ? 'No data yet' : `${filled} percent`}>
       <Svg width={size} height={size} style={{ position: 'absolute', transform: [{ rotate: '-90deg' }] }}>
         <Circle cx={size / 2} cy={size / 2} r={r} stroke={colors.border} strokeWidth={stroke} fill="none" />
         <Circle cx={size / 2} cy={size / 2} r={r} stroke={tones[tone].fg} strokeWidth={stroke} fill="none" strokeLinecap="round" strokeDasharray={`${length} ${length}`} strokeDashoffset={length * (1 - filled / 100)} />
       </Svg>
-      <Text style={{ fontSize: size * 0.2, fontWeight: '700' }} maxFontSizeMultiplier={1}>{filled}%</Text>
+      <Text style={{ fontSize: size * 0.2, fontWeight: '700' }} maxFontSizeMultiplier={1}>{percent == null ? '—' : `${filled}%`}</Text>
     </View>
   );
 }
@@ -318,6 +318,12 @@ export function DateField({ label, value, onChange, error }: { label: string; va
 }
 
 // ---- Feedback ----
+
+/** Asks before an action. Alert does nothing in a browser, so there the action runs at once. */
+export function confirm(title: string, text: string, action: string, onPress: () => void, destructive = false) {
+  if (Platform.OS === 'web') return onPress();
+  Alert.alert(title, text, [{ text: 'Cancel', style: 'cancel' }, { text: action, style: destructive ? 'destructive' : 'default', onPress }]);
+}
 
 export const Notice = ({ text, tone = 'primary', icon }: { text: string; tone?: AnyTone; icon?: IconName }) => (
   <View style={{ flexDirection: 'row', gap: space.sm, alignItems: 'center', backgroundColor: tones[tone].bg, borderRadius: radius.sm, padding: space.md }} accessibilityLiveRegion="polite">

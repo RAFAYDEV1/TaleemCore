@@ -1,5 +1,6 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
-import { eq, ne, isNull, or, and, desc, asc, sql, inArray, gte, lte } from 'drizzle-orm';
+import { eq, ne, isNull, or, and, desc, asc, sql, inArray, notInArray, gte, lte } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   organizations,
@@ -24,8 +25,11 @@ import {
   financialTransactions,
   notifications,
 } from '../../db/schema.ts';
-import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
+import { type ErpRequest, type ErpUserContext, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
+import { familyNotices } from '../approvals.ts';
+import { checkIds, isoDate, Refused, sendError } from '../guard.ts';
+import { invoiceStatus, invoiceView, onlinePaymentsLive } from '../invoices.ts';
 import { dispatchSmsNotification } from '../sms.ts';
 import {
   computeEasypaisaHash,
@@ -41,6 +45,21 @@ import {
 import { todayPK } from '../../lib/today.ts';
 
 export const feesAccountingPayrollRouter = Router();
+checkIds(feesAccountingPayrollRouter, 'id');
+
+const ACCOUNT_ORDER = ['cash', 'bank', 'mobile_wallet', 'petty_cash'];
+/** Accounts the active campus may use: its own and the school-wide ones, everyday accounts first. */
+async function usableAccounts(ctx: Pick<ErpUserContext, 'organizationId' | 'activeCampusId'>) {
+  const rows = await db
+    .select()
+    .from(accounts)
+    .where(and(eq(accounts.organizationId, ctx.organizationId), eq(accounts.isActive, true), or(eq(accounts.campusId, ctx.activeCampusId), isNull(accounts.campusId))));
+  return rows.sort((a, b) => ACCOUNT_ORDER.indexOf(a.accountType) - ACCOUNT_ORDER.indexOf(b.accountType) || a.accountName.localeCompare(b.accountName));
+}
+
+const uniqueCode = () => crypto.randomUUID().slice(0, 8).toUpperCase();
+const receiptCode = () => `RCPT-${todayPK().slice(0, 7).replace('-', '')}-${uniqueCode()}`;
+const CARRIED = 'carried-forward';
 
 function addDaysToIso(dateStr: string, days: number): string {
   const dt = new Date(`${dateStr}T00:00:00Z`);
@@ -75,7 +94,8 @@ export async function applyDueLateFeesForCampus(params: {
       .select({ invoice: invoices, student: students })
       .from(invoices)
       .innerJoin(students, eq(invoices.studentId, students.id))
-      .where(and(eq(invoices.organizationId, organizationId), eq(invoices.campusId, campusId)));
+      .where(and(eq(invoices.organizationId, organizationId), eq(invoices.campusId, campusId), notInArray(invoices.status, ['paid', 'void'])))
+      .for('update', { of: invoices });
 
     const updatedInvoices: any[] = [];
     let totalSurcharge = 0;
@@ -138,9 +158,6 @@ export async function applyDueLateFeesForCampus(params: {
       });
     }
 
-    if (updatedInvoices.length > 0) {
-      await tx.execute(sql`SELECT 1`);
-    }
 
     return {
       appliedCount: updatedInvoices.length,
@@ -212,10 +229,8 @@ feesAccountingPayrollRouter.get(
         .orderBy(desc(payments.paymentDate))
         .limit(100);
 
-      const campusAccounts = await db
-        .select()
-        .from(accounts)
-        .where(and(eq(accounts.organizationId, ctx.organizationId), or(eq(accounts.campusId, ctx.activeCampusId), isNull(accounts.campusId))));
+      const campusAccounts = await usableAccounts(ctx);
+      const view = invoiceView(org);
 
       const enrRows = await db
         .select({
@@ -244,6 +259,7 @@ feesAccountingPayrollRouter.get(
         .where(
           and(
             eq(studentTransportAssignments.organizationId, ctx.organizationId),
+            eq(studentTransportAssignments.academicYearId, ctx.activeAcademicYearId),
             eq(studentTransportAssignments.isActive, true),
           ),
         );
@@ -285,8 +301,7 @@ feesAccountingPayrollRouter.get(
         discounts: org?.discounts || [],
         structures,
         invoices: invRows.map((r) => ({
-          ...r.invoice,
-          oneBillNumber: deriveOneBillConsumerId(r.invoice.invoiceNumber, r.invoice.id),
+          ...view(r.invoice),
           studentName: `${r.student.firstName} ${r.student.lastName}`,
           admissionNumber: r.student.admissionNumber,
         })),
@@ -294,6 +309,7 @@ feesAccountingPayrollRouter.get(
         accounts: campusAccounts,
         eligibleStudents,
         paymentGateways: resolveGatewayFlags(org?.settings?.paymentGateways),
+        onlinePaymentsLive: onlinePaymentsLive(org),
         defaultChallanInstructions: org?.settings?.challanInstructions || 'Payable before due date.',
       });
     } catch (err) {
@@ -346,9 +362,6 @@ feesAccountingPayrollRouter.post(
       const ctx = req.ctx!;
       const {
         feeStructureId,
-        billingMonth,
-        dueDate,
-        issueDate,
         targetMode,
         classId,
         sectionId,
@@ -371,8 +384,12 @@ feesAccountingPayrollRouter.post(
             }))
         : [];
 
-      if (!billingMonth || !dueDate) {
-        res.status(400).json({ error: 'Billing month and due date are required.' });
+      const month = String(req.body.billingMonth ?? '').slice(0, 7);
+      const billingMonth = isoDate(`${month}-01`);
+      const dueDate = isoDate(req.body.dueDate);
+      const issueDate = req.body.issueDate ? isoDate(req.body.issueDate) : todayPK();
+      if (!billingMonth || !dueDate || !issueDate) {
+        res.status(400).json({ error: 'A valid billing month and due date are required.' });
         return;
       }
       if (!feeStructureId && parsedExtraItems.length === 0) {
@@ -384,6 +401,8 @@ feesAccountingPayrollRouter.post(
         typeof skipAlreadyBilled === 'boolean' ? skipAlreadyBilled : challanType === 'monthly';
 
       const result = await db.transaction(async (tx) => {
+        // One run at a time per school, so a double click cannot bill twice and numbers stay unique.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`challans:${ctx.organizationId}`}))`);
         const [org] = await tx.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
 
         let structure: any = null;
@@ -391,7 +410,7 @@ feesAccountingPayrollRouter.post(
           const [found] = await tx
             .select()
             .from(feeStructures)
-            .where(and(eq(feeStructures.id, feeStructureId), eq(feeStructures.organizationId, ctx.organizationId)))
+            .where(and(eq(feeStructures.id, feeStructureId), eq(feeStructures.organizationId, ctx.organizationId), eq(feeStructures.campusId, ctx.activeCampusId)))
             .limit(1);
           if (!found) throw new Error('STRUCTURE_NOT_FOUND');
           structure = found;
@@ -426,27 +445,25 @@ feesAccountingPayrollRouter.post(
           )
           .orderBy(asc(students.firstName));
 
+        const typePrefix =
+          challanType === 'exam' ? 'EX' : challanType === 'admission' ? 'AD' : challanType === 'custom' ? 'CU' : 'CH';
+
+        // Locked, so a payment arriving now is either counted in the arrears or waits until the balance has moved.
         const existingInvoices = await tx
           .select()
           .from(invoices)
-          .where(and(eq(invoices.organizationId, ctx.organizationId), eq(invoices.campusId, ctx.activeCampusId)));
+          .where(and(eq(invoices.organizationId, ctx.organizationId), eq(invoices.campusId, ctx.activeCampusId)))
+          .for('update');
 
+        // An exam challan does not stand in for the month's tuition challan.
         const alreadyBilledInMonth = new Set(
           existingInvoices
-            .filter((i) => i.billingMonth === String(billingMonth))
+            .filter((i) => i.billingMonth.slice(0, 7) === month && i.invoiceNumber.startsWith(`${typePrefix}-`))
             .map((i) => i.studentId),
         );
 
-        const arrearsByStudent: Record<string, number> = {};
-        if (carryForwardArrears) {
-          for (const inv of existingInvoices) {
-            if (inv.status === 'paid') continue;
-            const bal = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
-            if (bal > 0) {
-              arrearsByStudent[inv.studentId] = (arrearsByStudent[inv.studentId] || 0) + bal;
-            }
-          }
-        }
+        const balanceOf = (inv: (typeof existingInvoices)[number]) =>
+          inv.status === 'void' ? 0 : Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
 
         const transportByStudent: Record<string, { fee: number; routeName: string }> = {};
         if (includeTransportFee) {
@@ -457,6 +474,7 @@ feesAccountingPayrollRouter.post(
             .where(
               and(
                 eq(studentTransportAssignments.organizationId, ctx.organizationId),
+                eq(studentTransportAssignments.academicYearId, ctx.activeAcademicYearId),
                 eq(studentTransportAssignments.isActive, true),
               ),
             );
@@ -468,11 +486,12 @@ feesAccountingPayrollRouter.post(
           }
         }
 
-        const totalOrgInvoices = await tx
-          .select({ id: invoices.id })
+        // Highest number so far, not a count: a deleted challan would make a count repeat a number.
+        const [last] = await tx
+          .select({ n: sql<number>`coalesce(max(substring(${invoices.invoiceNumber} from '^[A-Z]{2}-[0-9]{6}-([0-9]{1,8})$')::int), 1001)` })
           .from(invoices)
           .where(eq(invoices.organizationId, ctx.organizationId));
-        let seq = totalOrgInvoices.length + 1001;
+        let seq = Math.max(1001, last.n);
 
         const baseItems = structure
           ? structure.items.map((it: any) => ({
@@ -482,9 +501,7 @@ feesAccountingPayrollRouter.post(
             }))
           : [];
 
-        const ymCode = String(billingMonth).replace(/-/g, '').slice(0, 6);
-        const typePrefix =
-          challanType === 'exam' ? 'EX' : challanType === 'admission' ? 'AD' : challanType === 'custom' ? 'CU' : 'CH';
+        const ymCode = month.replace('-', '');
 
         const createdInvoices: any[] = [];
         let skipped = 0;
@@ -518,7 +535,8 @@ feesAccountingPayrollRouter.post(
           }
           discountAmt = Math.min(discountableSubtotal, discountAmt);
 
-          const priorArrears = carryForwardArrears ? arrearsByStudent[row.student.id] || 0 : 0;
+          const unpaid = carryForwardArrears ? existingInvoices.filter((i) => i.studentId === row.student.id && balanceOf(i) > 0) : [];
+          const priorArrears = unpaid.reduce((s, i) => s + balanceOf(i), 0);
           if (priorArrears > 0) {
             lineItems.push({
               categoryId: 'arrears',
@@ -531,6 +549,20 @@ feesAccountingPayrollRouter.post(
           const total = Math.max(0, subtotal - discountAmt);
 
           seq += 1;
+          const invoiceNumber = `${typePrefix}-${ymCode}-${seq}`;
+          // The old challans hand their balance over, so the same money is never owed twice.
+          for (const old of unpaid) {
+            const paid = Number(old.paidAmount);
+            await tx
+              .update(invoices)
+              .set({
+                items: [...old.items, { categoryId: CARRIED, description: `Carried forward to ${invoiceNumber}`, amount: -balanceOf(old) }],
+                totalAmount: paid.toFixed(2),
+                status: paid > 0 ? 'paid' : 'void',
+                updatedAt: new Date(),
+              })
+              .where(eq(invoices.id, old.id));
+          }
           const [inserted] = await tx
             .insert(invoices)
             .values({
@@ -539,17 +571,17 @@ feesAccountingPayrollRouter.post(
               academicYearId: ctx.activeAcademicYearId,
               studentId: row.student.id,
               enrollmentId: row.enrollment.id,
-              invoiceNumber: `${typePrefix}-${ymCode}-${seq}`,
-              billingMonth: String(billingMonth),
-              issueDate: issueDate ? String(issueDate) : todayPK(),
-              dueDate: String(dueDate),
+              invoiceNumber,
+              billingMonth,
+              issueDate,
+              dueDate,
               items: lineItems,
               subtotalAmount: subtotal.toFixed(2),
               discountAmount: discountAmt.toFixed(2),
               lateFineAmount: '0.00',
               totalAmount: total.toFixed(2),
               paidAmount: '0.00',
-              status: 'unpaid',
+              status: total > 0 ? 'unpaid' : 'paid',
               paymentInstructions:
                 String(paymentInstructions || '').trim() ||
                 org?.settings.challanInstructions ||
@@ -565,6 +597,35 @@ feesAccountingPayrollRouter.post(
           });
         }
 
+        if (createdInvoices.length) {
+          const title = `New Fee Challan${createdInvoices.length === 1 ? '' : 's'} Issued`;
+          const message = `Billing month ${month} (${challanType}) challan issued with due date ${dueDate}.`;
+          if (effectiveTargetMode === 'campus') {
+            await tx.insert(notifications).values({
+              organizationId: ctx.organizationId,
+              campusId: ctx.activeCampusId,
+              recipientLabel: 'student, parent',
+              channel: 'in_app',
+              deliveryStatus: 'delivered',
+              eventCode: 'FEE_CHALLAN_ISSUED',
+              title: `${createdInvoices.length} ${title}`,
+              message,
+            });
+          } else {
+            // Only the billed families hear about it.
+            const byStudent = new Map(createdInvoices.map((i) => [i.studentId, i]));
+            await familyNotices(tx, [...byStudent.keys()], (s) => {
+              const inv = byStudent.get(s.id);
+              return {
+                eventCode: 'FEE_CHALLAN_ISSUED',
+                title: `Fee Challan ${inv.invoiceNumber} Issued`,
+                message: `PKR ${Number(inv.totalAmount).toLocaleString()} for ${s.firstName} ${s.lastName}, due ${dueDate}.`,
+              };
+            });
+
+          }
+        }
+
         return {
           generated: createdInvoices.length,
           skipped,
@@ -575,16 +636,6 @@ feesAccountingPayrollRouter.post(
       });
 
       if (result.generated > 0) {
-        await db.insert(notifications).values({
-          organizationId: ctx.organizationId,
-          campusId: ctx.activeCampusId,
-          recipientLabel: 'student, parent',
-          channel: 'in_app',
-          deliveryStatus: 'delivered',
-          eventCode: 'FEE_CHALLAN_ISSUED',
-          title: `${result.generated} New Fee Challan${result.generated === 1 ? '' : 's'} Issued`,
-          message: `Billing month ${String(billingMonth).slice(0, 7)} (${challanType}) challans issued with due date ${dueDate}.`,
-        });
 
         if (result.smsEnabled) {
           const stuIds = result.invoices.map((i: any) => i.studentId);
@@ -661,28 +712,47 @@ feesAccountingPayrollRouter.delete(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const [inv] = await db
-        .select()
-        .from(invoices)
-        .where(
-          and(
-            eq(invoices.id, req.params.id),
-            eq(invoices.organizationId, ctx.organizationId),
-            eq(invoices.campusId, ctx.activeCampusId),
-          ),
-        )
-        .limit(1);
+      const inv = await db.transaction(async (tx) => {
+        const [found] = await tx
+          .select()
+          .from(invoices)
+          .where(and(eq(invoices.id, String(req.params.id)), eq(invoices.organizationId, ctx.organizationId), eq(invoices.campusId, ctx.activeCampusId)))
+          .for('update');
+        if (!found) throw new Refused(404, 'Challan not found.');
+        const moved = found.items.find((i) => i.categoryId === CARRIED);
+        if (moved) throw new Refused(409, `The balance of this challan moved to ${moved.description.split(' ').pop()}. Remove that challan first.`);
+        const [settled] = await tx
+          .select({ id: payments.id })
+          .from(payments)
+          .where(and(eq(payments.invoiceId, found.id), inArray(payments.status, ['verified', 'reversed'])))
+          .limit(1);
+        if (settled || Number(found.paidAmount) > 0) throw new Refused(400, 'Cannot delete a challan that already has recorded payments.');
 
-      if (!inv) {
-        res.status(404).json({ error: 'Challan not found.' });
-        return;
-      }
-      if (Number(inv.paidAmount) > 0) {
-        res.status(400).json({ error: 'Cannot delete a challan that already has recorded payments.' });
-        return;
-      }
+        // Only checkouts that never went through are left.
+        await tx.delete(payments).where(eq(payments.invoiceId, found.id));
+        await tx.delete(invoices).where(eq(invoices.id, found.id));
 
-      await db.delete(invoices).where(eq(invoices.id, inv.id));
+        // Older challans carried into this one are owed again.
+        const description = `Carried forward to ${found.invoiceNumber}`;
+        const carried = (
+          await tx.select().from(invoices).where(and(eq(invoices.studentId, found.studentId), eq(invoices.organizationId, ctx.organizationId))).for('update')
+        ).filter((i) => i.items.some((it) => it.categoryId === CARRIED && it.description === description));
+        for (const old of carried) {
+          const line = old.items.find((it) => it.categoryId === CARRIED && it.description === description)!;
+          const totalAmount = (Number(old.totalAmount) - line.amount).toFixed(2);
+          await tx
+            .update(invoices)
+            .set({
+              items: old.items.filter((it) => it !== line),
+              totalAmount,
+              status: invoiceStatus({ ...old, status: 'unpaid', totalAmount }),
+              updatedAt: new Date(),
+            })
+            .where(eq(invoices.id, old.id));
+        }
+        return found;
+      });
+
       await writeAuditLog({
         organizationId: ctx.organizationId,
         campusId: ctx.activeCampusId,
@@ -697,8 +767,7 @@ feesAccountingPayrollRouter.delete(
 
       res.json({ ok: true });
     } catch (err) {
-      console.error('Delete challan error:', err);
-      res.status(500).json({ error: 'Unable to remove unpaid challan.' });
+      sendError(res, err, 'Delete challan error', 'Unable to remove unpaid challan.');
     }
   },
 );
@@ -711,8 +780,9 @@ feesAccountingPayrollRouter.get(
       const ctx = req.ctx!;
       const asOfDate =
         typeof req.query.asOfDate === 'string' && req.query.asOfDate
-          ? req.query.asOfDate
+          ? isoDate(req.query.asOfDate)
           : todayPK();
+      if (!asOfDate) throw new Refused(400, 'Choose a valid date.');
 
       const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
       const graceDays = Number(org?.settings?.lateFeeGraceDays ?? 5);
@@ -730,7 +800,7 @@ feesAccountingPayrollRouter.get(
       const eligible = rows
         .map((r) => {
           const inv = r.invoice;
-          if (inv.status === 'paid' || Number(inv.lateFineAmount) > 0) return null;
+          if (inv.status === 'paid' || inv.status === 'void' || Number(inv.lateFineAmount) > 0) return null;
           const cutoff = addDaysToIso(inv.dueDate, graceDays);
           if (asOfDate <= cutoff) return null;
           const outstanding = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
@@ -762,8 +832,7 @@ feesAccountingPayrollRouter.get(
         eligible,
       });
     } catch (err) {
-      console.error('Late fee preview error:', err);
-      res.status(500).json({ error: 'Unable to calculate overdue late-fee preview.' });
+      sendError(res, err, 'Late fee preview error', 'Unable to calculate overdue late-fee preview.');
     }
   },
 );
@@ -832,8 +901,9 @@ feesAccountingPayrollRouter.post(
       const ctx = req.ctx!;
       const asOfDate =
         typeof req.body?.asOfDate === 'string' && req.body.asOfDate
-          ? req.body.asOfDate
+          ? isoDate(req.body.asOfDate)
           : todayPK();
+      if (!asOfDate || asOfDate > todayPK()) throw new Refused(400, 'Late fees can only be applied up to today.');
 
       const resBatch = await applyDueLateFeesForCampus({
         organizationId: ctx.organizationId,
@@ -882,8 +952,7 @@ feesAccountingPayrollRouter.post(
         updatedInvoices: resBatch.updatedInvoices,
       });
     } catch (err) {
-      console.error('Apply late fee surcharges error:', err);
-      res.status(500).json({ error: 'Unable to apply late fee surcharges.' });
+      sendError(res, err, 'Apply late fee surcharges error', 'Unable to apply late fee surcharges.');
     }
   },
 );
@@ -894,7 +963,7 @@ feesAccountingPayrollRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const amountNum = Number(req.body.amount);
+      const amountNum = Math.round(Number(req.body.amount) * 100) / 100;
       const paymentMethod = String(req.body.paymentMethod || 'cash');
       const accountId = req.body.accountId ? String(req.body.accountId) : null;
       const idempotencyKey = req.body.idempotencyKey ? String(req.body.idempotencyKey) : `pay-${req.params.id}-${Date.now()}`;
@@ -929,7 +998,7 @@ feesAccountingPayrollRouter.post(
         const account = accountId
           ? usable.find((a) => a.id === accountId)
           : usable.find((a) => a.accountType !== 'petty_cash');
-        if (accountId && !account) throw new Error('ACCOUNT_NOT_FOUND');
+        if (!account) throw new Refused(400, accountId ? "That account does not belong to the challan's campus." : 'Add a cash or bank account before collecting fees.');
 
         const remaining = Number(invRow.total_amount) - Number(invRow.paid_amount);
         if (amountNum > remaining + 0.01) {
@@ -948,8 +1017,8 @@ feesAccountingPayrollRouter.post(
           })
           .where(eq(invoices.id, req.params.id));
 
-        const receiptNo = `RCPT-${todayPK().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
-        const payRef = `PAY-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`;
+        const receiptNo = receiptCode();
+        const payRef = `PAY-${Date.now()}-${uniqueCode()}`;
 
         const [pmt] = await tx
           .insert(payments)
@@ -970,30 +1039,26 @@ feesAccountingPayrollRouter.post(
           .returning();
 
         // Update destination account + immutable financial transaction
-        const targetAccountId = account?.id;
-
-        if (targetAccountId) {
-          await tx.execute(
-            sql`UPDATE accounts SET current_balance = current_balance + ${amountNum.toFixed(2)}::numeric WHERE id = ${targetAccountId} AND organization_id = ${ctx.organizationId}`,
-          );
-          await tx.insert(financialTransactions).values({
-            organizationId: ctx.organizationId,
-            campusId: invRow.campus_id,
-            accountId: targetAccountId,
-            txnType: 'income',
-            category: 'Student Fee Collection',
-            amount: amountNum.toFixed(2),
-            referenceNo: receiptNo,
-            description: `Fee collection for ${invRow.invoice_number} via ${paymentMethod}`,
-            paymentId: pmt.id,
-            createdBy: ctx.profileId,
-          });
-        }
+        await tx.execute(
+          sql`UPDATE accounts SET current_balance = current_balance + ${amountNum.toFixed(2)}::numeric WHERE id = ${account.id} AND organization_id = ${ctx.organizationId}`,
+        );
+        await tx.insert(financialTransactions).values({
+          organizationId: ctx.organizationId,
+          campusId: invRow.campus_id,
+          accountId: account.id,
+          txnType: 'income',
+          category: 'Student Fee Collection',
+          amount: amountNum.toFixed(2),
+          referenceNo: receiptNo,
+          description: `Fee collection for ${invRow.invoice_number} via ${paymentMethod}`,
+          paymentId: pmt.id,
+          createdBy: ctx.profileId,
+        });
 
         return { payment: pmt, deduplicated: false };
       });
 
-      await writeAuditLog({
+      if (!result.deduplicated) await writeAuditLog({
         organizationId: ctx.organizationId,
         campusId: ctx.activeCampusId,
         actorUserId: ctx.profileId,
@@ -1011,16 +1076,11 @@ feesAccountingPayrollRouter.post(
         res.status(404).json({ error: 'Fee challan not found.' });
         return;
       }
-      if (err?.message === 'ACCOUNT_NOT_FOUND') {
-        res.status(400).json({ error: 'That account does not belong to the challan\'s campus.' });
-        return;
-      }
       if (String(err?.message || '').startsWith('OVERPAYMENT:')) {
         res.status(400).json({ error: `Payment exceeds remaining balance (PKR ${err.message.split(':')[1]}).` });
         return;
       }
-      console.error('Collect fee payment error:', err);
-      res.status(500).json({ error: 'Unable to record fee payment.' });
+      sendError(res, err, 'Collect fee payment error', 'Unable to record fee payment.');
     }
   },
 );
@@ -1190,6 +1250,7 @@ feesAccountingPayrollRouter.patch('/fees/gateways/config', async (req: ErpReques
         typeof req.body?.easypaisaEnabled === 'boolean' ? req.body.easypaisaEnabled : currentFlags.easypaisaEnabled,
       bank1LinkConfigured:
         typeof req.body?.oneBillEnabled === 'boolean' ? req.body.oneBillEnabled : currentFlags.oneBillEnabled,
+      saved: true,
     };
 
     const nextSettings = {
@@ -1296,6 +1357,11 @@ feesAccountingPayrollRouter.post('/fees/gateway/initiate', async (req: ErpReques
     }
 
     const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
+    // A real school's checkout could never be confirmed, and would leave a payment pending for ever.
+    if (!onlinePaymentsLive(org)) {
+      res.status(409).json({ error: 'Online payment is not set up for this school yet. Please pay at the school office or bank.' });
+      return;
+    }
     const flags = resolveGatewayFlags(org?.settings?.paymentGateways);
     if (
       (provider === 'jazzcash' && !flags.jazzcashEnabled) ||
@@ -1509,7 +1575,7 @@ feesAccountingPayrollRouter.post('/fees/gateway/confirm', async (req: ErpRequest
         })
         .where(eq(invoices.id, invRow.id));
 
-      const receiptNo = `RCPT-${todayPK().slice(0, 7).replace('-', '')}-${Math.floor(10000 + Math.random() * 89999)}`;
+      const receiptNo = receiptCode();
       const extPrefix = session.provider === 'jazzcash' ? 'JC-TID' : session.provider === 'easypaisa' ? 'EP-AUTH' : '1L-STAN';
       const externalTxnRef = `${extPrefix}-${Math.floor(10000000 + Math.random() * 89999999)}`;
 
@@ -1665,7 +1731,8 @@ feesAccountingPayrollRouter.post('/fees/gateway/fail', async (req: ErpRequest, r
       await db
         .update(payments)
         .set({ status: 'failed', notes: `${payRow.notes || ''} · ${reason}` })
-        .where(eq(payments.id, payRow.id));
+        // Checked again here: the payment may have been confirmed a moment ago.
+        .where(and(eq(payments.id, payRow.id), eq(payments.status, 'pending_gateway_confirmation')));
     }
 
     res.json({ ok: true, status: 'failed' });
@@ -1698,8 +1765,17 @@ feesAccountingPayrollRouter.post('/staff', requirePermission('staff.manage'), as
   try {
     const ctx = req.ctx!;
     const b = req.body;
-    const existing = await db.select({ id: employees.id }).from(employees).where(eq(employees.organizationId, ctx.organizationId));
-    const empCode = b.employeeCode || `EMP-${1001 + existing.length}`;
+    for (const [field, label] of [['firstName', 'First name'], ['lastName', 'Last name'], ['phone', 'Phone']]) {
+      if (!String(b[field] ?? '').trim()) throw new Refused(400, `${label} is required.`);
+    }
+    // Payroll is worked out from this, so a missing salary is never guessed.
+    const basicSalary = b.basicSalary === '' || b.basicSalary == null ? NaN : Number(b.basicSalary);
+    if (!(basicSalary >= 0 && basicSalary < 1e9)) throw new Refused(400, 'Basic salary is required and must be 0 or more.');
+    const [last] = await db
+      .select({ n: sql<number>`coalesce(max(substring(${employees.employeeCode} from '^EMP-([0-9]{1,8})$')::int), 1000)` })
+      .from(employees)
+      .where(eq(employees.organizationId, ctx.organizationId));
+    const empCode = b.employeeCode ? String(b.employeeCode).trim() : `EMP-${Math.max(1000, last.n) + 1}`;
     const [created] = await db
       .insert(employees)
       .values({
@@ -1717,10 +1793,10 @@ feesAccountingPayrollRouter.post('/staff', requirePermission('staff.manage'), as
         department: String(b.department || 'Academics'),
         designation: String(b.designation || 'Lecturer'),
         isTeacher: Boolean(b.isTeacher),
-        joiningDate: String(b.joiningDate || todayPK()),
-        basicSalary: Number(b.basicSalary || 50000).toFixed(2),
-        allowances: Array.isArray(b.allowances) ? b.allowances : [{ name: 'Medical Allowance', amount: 3500 }],
-        deductions: Array.isArray(b.deductions) ? b.deductions : [{ name: 'EOBI Fund', amount: 1500 }],
+        joiningDate: isoDate(b.joiningDate) ?? todayPK(),
+        basicSalary: basicSalary.toFixed(2),
+        allowances: Array.isArray(b.allowances) ? b.allowances : [],
+        deductions: Array.isArray(b.deductions) ? b.deductions : [],
       })
       .returning();
 
@@ -1738,8 +1814,7 @@ feesAccountingPayrollRouter.post('/staff', requirePermission('staff.manage'), as
 
     res.status(201).json({ employee: created });
   } catch (err) {
-    console.error('Create employee error:', err);
-    res.status(500).json({ error: 'Unable to add staff member.' });
+    sendError(res, err, 'Create employee error', 'Unable to add staff member.', 'This staff code is already in use. Try again.');
   }
 });
 
@@ -1759,9 +1834,9 @@ feesAccountingPayrollRouter.get('/payroll', requirePermission('payroll.view'), a
       })
       .from(payrollItems)
       .innerJoin(employees, eq(payrollItems.employeeId, employees.id))
-      .where(eq(payrollItems.organizationId, ctx.organizationId));
+      .where(and(eq(payrollItems.organizationId, ctx.organizationId), eq(employees.campusId, ctx.activeCampusId)));
 
-    const campusAccounts = await db.select().from(accounts).where(eq(accounts.organizationId, ctx.organizationId));
+    const campusAccounts = await usableAccounts(ctx);
 
     res.json({
       runs,
@@ -1783,7 +1858,9 @@ feesAccountingPayrollRouter.get('/payroll', requirePermission('payroll.view'), a
 feesAccountingPayrollRouter.post('/payroll/runs', requirePermission('payroll.manage'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    const payrollMonth = String(req.body.payrollMonth || `${todayPK().slice(0, 7)}-01`);
+    // Always the first of the month: the unique index is what stops a month from being paid twice.
+    const payrollMonth = isoDate(`${String(req.body.payrollMonth || todayPK()).slice(0, 7)}-01`);
+    if (!payrollMonth) throw new Refused(400, 'Choose a valid payroll month.');
 
     const created = await db.transaction(async (tx) => {
       const staffList = await tx
@@ -1796,6 +1873,8 @@ feesAccountingPayrollRouter.post('/payroll/runs', requirePermission('payroll.man
             eq(employees.employmentStatus, 'active'),
           ),
         );
+
+      if (!staffList.length) throw new Refused(400, 'There are no active staff on this campus to pay.');
 
       let totalGross = 0;
       let totalDeductions = 0;
@@ -1848,13 +1927,8 @@ feesAccountingPayrollRouter.post('/payroll/runs', requirePermission('payroll.man
     });
 
     res.status(201).json({ run: created });
-  } catch (err: any) {
-    if (err?.code === '23505') {
-      res.status(409).json({ error: 'Payroll run for this campus and month already exists.' });
-      return;
-    }
-    console.error('Create payroll run error:', err);
-    res.status(500).json({ error: 'Unable to generate payroll run.' });
+  } catch (err) {
+    sendError(res, err, 'Create payroll run error', 'Unable to generate payroll run.', 'Payroll run for this campus and month already exists.');
   }
 });
 
@@ -1874,9 +1948,11 @@ feesAccountingPayrollRouter.post(
         const [run] = await tx
           .select()
           .from(payrollRuns)
-          .where(and(eq(payrollRuns.id, req.params.id), eq(payrollRuns.organizationId, ctx.organizationId)))
+          .where(and(eq(payrollRuns.id, req.params.id), eq(payrollRuns.organizationId, ctx.organizationId), eq(payrollRuns.campusId, ctx.activeCampusId)))
           .limit(1);
         if (!run) throw new Error('NOT_FOUND');
+        const account = (await usableAccounts(ctx)).find((a) => a.id === accountId);
+        if (!account || account.accountType === 'petty_cash') throw new Refused(400, 'Pay salaries from a cash or bank account of this campus.');
         // Check and change in one statement, so two clicks cannot both pay.
         const [saved] = await tx
           .update(payrollRuns)
@@ -1901,6 +1977,21 @@ feesAccountingPayrollRouter.post(
           payrollRunId: run.id,
           createdBy: ctx.profileId,
         });
+
+        // This month's instalment of each salary advance is now repaid.
+        const paidStaff = await tx
+          .select({ id: employees.id, salaryAdvances: employees.salaryAdvances })
+          .from(payrollItems)
+          .innerJoin(employees, eq(employees.id, payrollItems.employeeId))
+          .where(eq(payrollItems.payrollRunId, run.id));
+        for (const emp of paidStaff.filter((e) => e.salaryAdvances.some((a) => a.status === 'active' && a.remaining > 0))) {
+          const salaryAdvances = emp.salaryAdvances.map((a) => {
+            if (a.status !== 'active') return a;
+            const remaining = Math.max(0, a.remaining - a.monthlyDeduction);
+            return { ...a, remaining, status: remaining > 0 ? 'active' : 'settled' };
+          });
+          await tx.update(employees).set({ salaryAdvances }).where(eq(employees.id, emp.id));
+        }
 
         return saved;
       });
@@ -1927,8 +2018,7 @@ feesAccountingPayrollRouter.post(
         res.status(409).json({ error: 'Payroll run has already been disbursed.' });
         return;
       }
-      console.error('Disburse payroll error:', err);
-      res.status(500).json({ error: 'Unable to disburse payroll.' });
+      sendError(res, err, 'Disburse payroll error', 'Unable to disburse payroll.');
     }
   },
 );
@@ -1943,7 +2033,7 @@ feesAccountingPayrollRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const orgAccounts = await db.select().from(accounts).where(eq(accounts.organizationId, ctx.organizationId));
+      const orgAccounts = await usableAccounts(ctx);
       const orgVendors = await db.select().from(vendors).where(eq(vendors.organizationId, ctx.organizationId));
       const campusExpenses = await db
         .select()
@@ -1954,7 +2044,7 @@ feesAccountingPayrollRouter.get(
       const txns = await db
         .select()
         .from(financialTransactions)
-        .where(eq(financialTransactions.organizationId, ctx.organizationId))
+        .where(and(eq(financialTransactions.organizationId, ctx.organizationId), eq(financialTransactions.campusId, ctx.activeCampusId)))
         .orderBy(desc(financialTransactions.txnDate))
         .limit(150);
 
@@ -1973,14 +2063,19 @@ feesAccountingPayrollRouter.post(
     try {
       const ctx = req.ctx!;
       const b = req.body;
-      const openBal = Number(b.openingBalance || 0).toFixed(2);
+      const opening = Number(b.openingBalance || 0);
+      const accountType = String(b.accountType || 'bank');
+      if (!String(b.accountName ?? '').trim()) throw new Refused(400, 'Account name is required.');
+      if (!['cash', 'bank', 'mobile_wallet'].includes(accountType)) throw new Refused(400, 'Choose cash, bank or mobile wallet. Each campus already has its own petty cash fund.');
+      if (!(Math.abs(opening) < 1e10)) throw new Refused(400, 'Opening balance must be a number.');
+      const openBal = opening.toFixed(2);
       const [created] = await db
         .insert(accounts)
         .values({
           organizationId: ctx.organizationId,
           campusId: ctx.activeCampusId,
           accountName: String(b.accountName).trim(),
-          accountType: String(b.accountType || 'bank'),
+          accountType,
           bankName: b.bankName || null,
           accountNumber: b.accountNumber || null,
           openingBalance: openBal,
@@ -1989,8 +2084,7 @@ feesAccountingPayrollRouter.post(
         .returning();
       res.status(201).json({ account: created });
     } catch (err) {
-      console.error('Create account error:', err);
-      res.status(500).json({ error: 'Unable to create financial account.' });
+      sendError(res, err, 'Create account error', 'Unable to create financial account.');
     }
   },
 );
@@ -2002,6 +2096,7 @@ feesAccountingPayrollRouter.post(
     try {
       const ctx = req.ctx!;
       const b = req.body;
+      if (!String(b.name ?? '').trim()) throw new Refused(400, 'Vendor name is required.');
       const [created] = await db
         .insert(vendors)
         .values({
@@ -2016,8 +2111,7 @@ feesAccountingPayrollRouter.post(
         .returning();
       res.status(201).json({ vendor: created });
     } catch (err) {
-      console.error('Create vendor error:', err);
-      res.status(500).json({ error: 'Unable to add vendor.' });
+      sendError(res, err, 'Create vendor error', 'Unable to add vendor.');
     }
   },
 );
@@ -2049,7 +2143,7 @@ feesAccountingPayrollRouter.post(
           title: String(b.title).trim(),
           description: b.description ? String(b.description).trim() : null,
           amount: amountNum.toFixed(2),
-          expenseDate: String(b.expenseDate || todayPK()),
+          expenseDate: isoDate(b.expenseDate) ?? todayPK(),
           status: 'pending',
           createdBy: ctx.profileId,
         })
@@ -2067,88 +2161,10 @@ feesAccountingPayrollRouter.patch(
   requirePermission('accounting.manage'),
   async (req: ErpRequest, res) => {
     try {
-      const ctx = req.ctx!;
-      const nextStatus = String(req.body.status || 'paid');
-      if (!['approved', 'paid', 'rejected'].includes(nextStatus)) {
-        res.status(400).json({ error: 'Invalid expense status.' });
-        return;
-      }
-      const accountId = req.body.accountId ? String(req.body.accountId) : null;
-
-      const updated = await db.transaction(async (tx) => {
-        const [exp] = await tx
-          .select()
-          .from(expenses)
-          .where(
-            and(
-              eq(expenses.id, req.params.id),
-              eq(expenses.organizationId, ctx.organizationId),
-              eq(expenses.campusId, ctx.activeCampusId),
-            ),
-          )
-          .limit(1)
-          .for('update');
-        if (!exp) throw new Error('NOT_FOUND');
-        if (exp.status === 'paid') throw new Error('ALREADY_PAID');
-
-        const chosenAccountId = accountId || exp.accountId;
-        const [saved] = await tx
-          .update(expenses)
-          .set({ status: nextStatus, accountId: chosenAccountId, approvedBy: ctx.profileId })
-          .where(eq(expenses.id, exp.id))
-          .returning();
-
-        if (nextStatus === 'paid' && exp.status !== 'paid' && chosenAccountId) {
-          const lockedAcc = await tx.execute(
-            sql`SELECT id, current_balance, account_type FROM accounts WHERE id = ${chosenAccountId} AND organization_id = ${ctx.organizationId} FOR UPDATE`,
-          );
-          const accRow: any = lockedAcc.rows[0];
-          if (!accRow) throw new Error('ACCOUNT_NOT_FOUND');
-          if (accRow.account_type === 'petty_cash' && Number(accRow.current_balance) < Number(exp.amount)) {
-            throw new Error('INSUFFICIENT_PETTY_CASH');
-          }
-
-          await tx.execute(
-            sql`UPDATE accounts SET current_balance = current_balance - ${exp.amount}::numeric WHERE id = ${chosenAccountId} AND organization_id = ${ctx.organizationId}`,
-          );
-          const prefix = accRow.account_type === 'petty_cash' ? 'PCV' : 'EXP';
-          await tx.insert(financialTransactions).values({
-            organizationId: ctx.organizationId,
-            campusId: exp.campusId,
-            accountId: chosenAccountId,
-            txnType: 'expense',
-            category: exp.category,
-            amount: exp.amount,
-            referenceNo: `${prefix}-${exp.id.slice(0, 6).toUpperCase()}`,
-            description: exp.title,
-            expenseId: exp.id,
-            createdBy: ctx.profileId,
-          });
-        }
-
-        return saved;
-      });
-
-      res.json({ expense: updated });
-    } catch (err: any) {
-      if (err?.message === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Expense voucher not found in active campus.' });
-        return;
-      }
-      if (err?.message === 'ALREADY_PAID') {
-        res.status(409).json({ error: 'This expense is already paid.' });
-        return;
-      }
-      if (err?.message === 'ACCOUNT_NOT_FOUND') {
-        res.status(404).json({ error: 'Selected payment account not found.' });
-        return;
-      }
-      if (err?.message === 'INSUFFICIENT_PETTY_CASH') {
-        res.status(409).json({ error: 'Insufficient petty cash fund balance. Please replenish the campus petty cash fund first.' });
-        return;
-      }
-      console.error('Update expense status error:', err);
-      res.status(500).json({ error: 'Unable to update expense.' });
+      const { saved } = await decideVoucher(req.ctx!, String(req.params.id), { ...req.body, decision: req.body?.status || 'paid' });
+      res.json({ expense: saved });
+    } catch (err) {
+      sendError(res, err, 'Update expense status error', 'Unable to update expense.');
     }
   },
 );
@@ -2157,39 +2173,45 @@ feesAccountingPayrollRouter.patch(
 // CAMPUS-WISE PETTY CASH, VOUCHER APPROVALS & DAILY LEDGER EXPORT
 // ============================================================================
 
+/** The campus's one petty cash fund, created on first use. */
 async function ensureCampusPettyCashAccount(organizationId: string, campusId: string) {
-  const [existing] = await db
-    .select()
-    .from(accounts)
-    .where(
-      and(
-        eq(accounts.organizationId, organizationId),
-        eq(accounts.campusId, campusId),
-        eq(accounts.accountType, 'petty_cash'),
-        eq(accounts.isActive, true),
-      ),
-    )
-    .limit(1);
-  if (existing) return existing;
+  return db.transaction(async (tx) => {
+    // Two pages loading at once used to create two funds.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`petty:${campusId}`}))`);
+    const [existing] = await tx
+      .select()
+      .from(accounts)
+      .where(
+        and(
+          eq(accounts.organizationId, organizationId),
+          eq(accounts.campusId, campusId),
+          eq(accounts.accountType, 'petty_cash'),
+          eq(accounts.isActive, true),
+        ),
+      )
+      .orderBy(asc(accounts.id))
+      .limit(1);
+    if (existing) return existing;
 
-  const [org] = await db.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1);
-  const [campus] = await db.select().from(campuses).where(eq(campuses.id, campusId)).limit(1);
-  const initialImprest = org?.isDemo ? '25000.00' : '0.00';
+    const [org] = await tx.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1);
+    const [campus] = await tx.select().from(campuses).where(eq(campuses.id, campusId)).limit(1);
+    const initialImprest = org?.isDemo ? '25000.00' : '0.00';
 
-  const [created] = await db
-    .insert(accounts)
-    .values({
-      organizationId,
-      campusId,
-      accountName: `${campus?.name || 'Campus'} — Petty Cash Imprest`,
-      accountType: 'petty_cash',
-      openingBalance: initialImprest,
-      currentBalance: initialImprest,
-      isActive: true,
-    })
-    .returning();
+    const [created] = await tx
+      .insert(accounts)
+      .values({
+        organizationId,
+        campusId,
+        accountName: `${campus?.name || 'Campus'} — Petty Cash Imprest`,
+        accountType: 'petty_cash',
+        openingBalance: initialImprest,
+        currentBalance: initialImprest,
+        isActive: true,
+      })
+      .returning();
 
-  return created;
+    return created;
+  });
 }
 
 function parseVoucherMeta(exp: any, accountTypeMap: Record<string, string>) {
@@ -2232,7 +2254,7 @@ feesAccountingPayrollRouter.get(
       const campusAccounts = allOrgAccounts.filter(
         (a) => a.campusId === ctx.activeCampusId || a.campusId === null,
       );
-      const fundingAccounts = allOrgAccounts.filter((a) => a.accountType !== 'petty_cash');
+      const fundingAccounts = campusAccounts.filter((a) => a.accountType !== 'petty_cash');
 
       const accountTypeMap = Object.fromEntries(allOrgAccounts.map((a) => [a.id, a.accountType]));
       const accountNameMap = Object.fromEntries(allOrgAccounts.map((a) => [a.id, a.accountName]));
@@ -2361,7 +2383,7 @@ feesAccountingPayrollRouter.post(
       const title = String(b.title || '').trim();
       const category = String(b.category || 'Campus Operations').trim();
       const amountNum = Number(b.amount);
-      const expenseDate = String(b.expenseDate || todayPK()).slice(0, 10);
+      const expenseDate = b.expenseDate ? isoDate(b.expenseDate) : todayPK();
       const payeeName = String(b.payeeName || '').trim();
       const receiptRef = String(b.receiptRef || '').trim();
       const notes = String(b.description || '').trim();
@@ -2374,7 +2396,7 @@ feesAccountingPayrollRouter.post(
         res.status(400).json({ error: 'Voucher amount must be greater than zero.' });
         return;
       }
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(expenseDate)) {
+      if (!expenseDate) {
         res.status(400).json({ error: 'Expense date must be YYYY-MM-DD.' });
         return;
       }
@@ -2468,158 +2490,94 @@ feesAccountingPayrollRouter.post(
   },
 );
 
+/** Approves, rejects or pays a voucher. The accounting page and the petty cash page both come here. */
+async function decideVoucher(ctx: ErpUserContext, id: string, body: any) {
+  const decision = String(body.decision);
+  if (!['approved', 'rejected', 'paid'].includes(decision)) throw new Refused(400, 'Decision must be approved, rejected, or paid.');
+  const reviewNotes = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim().slice(0, 400) : null;
+
+  const result = await db.transaction(async (tx) => {
+    const [exp] = await tx
+      .select()
+      .from(expenses)
+      .where(and(eq(expenses.id, id), eq(expenses.organizationId, ctx.organizationId), eq(expenses.campusId, ctx.activeCampusId)))
+      .for('update');
+    if (!exp) throw new Refused(404, 'Voucher not found in active campus.');
+    if (exp.status === 'paid') throw new Refused(409, 'This voucher has already been disbursed to the ledger.');
+    if (exp.status === 'rejected') throw new Refused(409, 'Rejected vouchers cannot be approved or disbursed.');
+    if (decision === exp.status) throw new Refused(409, 'Voucher is already approved and awaiting disbursement.');
+
+    const accountId: string | null = body.accountId ? String(body.accountId) : exp.accountId;
+    const [account] = accountId
+      ? await tx.select().from(accounts).where(and(eq(accounts.id, accountId), eq(accounts.organizationId, ctx.organizationId))).for('update')
+      : [];
+    if (accountId && (!account || (account.campusId && account.campusId !== ctx.activeCampusId))) {
+      throw new Refused(400, 'Selected account does not belong to the active campus.');
+    }
+    const { voucherNumber } = parseVoucherMeta({ ...exp, accountId }, account ? { [account.id]: account.accountType } : {});
+
+    if (decision === 'paid') {
+      if (!account) throw new Refused(400, 'Please select a cash or bank account before disbursing.');
+      if (account.accountType === 'petty_cash' && Number(account.currentBalance) < Number(exp.amount)) {
+        throw new Refused(409, 'Insufficient Campus Petty Cash balance. Please replenish the imprest fund first.');
+      }
+      await tx.update(accounts).set({ currentBalance: sql`${accounts.currentBalance} - ${exp.amount}::numeric` }).where(eq(accounts.id, account.id));
+      await tx.insert(financialTransactions).values({
+        organizationId: ctx.organizationId,
+        campusId: exp.campusId,
+        accountId: account.id,
+        txnType: 'expense',
+        category: exp.category,
+        amount: exp.amount,
+        referenceNo: voucherNumber,
+        description: `${exp.title}${reviewNotes ? ` (${reviewNotes})` : ''}`,
+        expenseId: exp.id,
+        createdBy: ctx.profileId,
+      });
+    }
+
+    const [saved] = await tx.update(expenses).set({ status: decision, accountId, approvedBy: ctx.profileId }).where(eq(expenses.id, exp.id)).returning();
+
+    const notice = {
+      organizationId: ctx.organizationId,
+      campusId: ctx.activeCampusId,
+      channel: 'in_app',
+      deliveryStatus: 'delivered',
+      eventCode: 'VOUCHER_DECISION',
+      title: `Voucher ${voucherNumber} ${decision === 'paid' ? 'Disbursed' : decision === 'approved' ? 'Approved' : 'Rejected'}`,
+      message: `${exp.title} (PKR ${Number(exp.amount).toLocaleString()}) marked ${decision} by ${ctx.fullName}.${reviewNotes ? ` Note: ${reviewNotes}` : ''}`,
+    };
+    await tx.insert(notifications).values([
+      { ...notice, recipientLabel: 'office' },
+      ...(exp.createdBy && exp.createdBy !== ctx.profileId ? [{ ...notice, recipientProfileId: exp.createdBy }] : []),
+    ]);
+    return { saved, voucherNumber, before: exp.status };
+  });
+
+  await writeAuditLog({
+    organizationId: ctx.organizationId,
+    campusId: ctx.activeCampusId,
+    actorUserId: ctx.profileId,
+    actorName: ctx.fullName,
+    action: decision === 'paid' ? 'DISBURSE_EXPENSE_VOUCHER' : decision === 'approved' ? 'APPROVE_EXPENSE_VOUCHER' : 'REJECT_EXPENSE_VOUCHER',
+    module: 'accounting',
+    tableName: 'expenses',
+    recordId: id,
+    previousValues: { status: result.before, voucherNumber: result.voucherNumber },
+    newValues: { status: decision, voucherNumber: result.voucherNumber, accountId: result.saved.accountId, reviewNotes },
+  });
+  return result;
+}
+
 feesAccountingPayrollRouter.post(
   '/accounting/petty-cash/vouchers/:id/decision',
   requirePermission('accounting.manage'),
   async (req: ErpRequest, res) => {
     try {
-      const ctx = req.ctx!;
-      const { decision, accountId, notes } = req.body || {};
-      if (!['approved', 'rejected', 'paid'].includes(String(decision))) {
-        res.status(400).json({ error: 'Decision must be approved, rejected, or paid.' });
-        return;
-      }
-      const reviewNotes = typeof notes === 'string' && notes.trim() ? notes.trim().slice(0, 400) : null;
-
-      const result = await db.transaction(async (tx) => {
-        const lockedExp = await tx.execute(
-          sql`SELECT * FROM expenses WHERE id = ${req.params.id} AND organization_id = ${ctx.organizationId} AND campus_id = ${ctx.activeCampusId} FOR UPDATE`,
-        );
-        const expRow: any = lockedExp.rows[0];
-        if (!expRow) throw new Error('NOT_FOUND');
-
-        if (expRow.status === 'paid') throw new Error('ALREADY_PAID');
-        if (expRow.status === 'rejected') throw new Error('ALREADY_REJECTED');
-        if (decision === 'approved' && expRow.status === 'approved') throw new Error('ALREADY_APPROVED');
-
-        const chosenAccountId: string | null = accountId ? String(accountId) : expRow.account_id || null;
-        let voucherNumber = `OPV-${String(expRow.expense_date).slice(0, 4)}-${String(expRow.id).slice(0, 6).toUpperCase()}`;
-
-        if (decision === 'paid') {
-          if (!chosenAccountId) throw new Error('ACCOUNT_REQUIRED');
-          const lockedAcc = await tx.execute(
-            sql`SELECT id, account_name, account_type, campus_id, current_balance FROM accounts WHERE id = ${chosenAccountId} AND organization_id = ${ctx.organizationId} FOR UPDATE`,
-          );
-          const accRow: any = lockedAcc.rows[0];
-          if (!accRow) throw new Error('ACCOUNT_NOT_FOUND');
-          if (accRow.campus_id && accRow.campus_id !== ctx.activeCampusId) {
-            throw new Error('ACCOUNT_WRONG_CAMPUS');
-          }
-          if (accRow.account_type === 'petty_cash' && Number(accRow.current_balance) < Number(expRow.amount)) {
-            throw new Error('INSUFFICIENT_PETTY_CASH');
-          }
-
-          const isPetty = accRow.account_type === 'petty_cash' || String(expRow.description || '').startsWith('[PETTY CASH]');
-          voucherNumber = `${isPetty ? 'PCV' : 'OPV'}-${String(expRow.expense_date).slice(0, 4)}-${String(expRow.id).slice(0, 6).toUpperCase()}`;
-
-          await tx.execute(
-            sql`UPDATE accounts SET current_balance = current_balance - ${expRow.amount}::numeric WHERE id = ${chosenAccountId} AND organization_id = ${ctx.organizationId}`,
-          );
-
-          await tx.insert(financialTransactions).values({
-            organizationId: ctx.organizationId,
-            campusId: expRow.campus_id,
-            accountId: chosenAccountId,
-            txnType: 'expense',
-            category: expRow.category,
-            amount: expRow.amount,
-            referenceNo: voucherNumber,
-            description: `${expRow.title}${reviewNotes ? ` (${reviewNotes})` : ''}`,
-            expenseId: expRow.id,
-            createdBy: ctx.profileId,
-          });
-        } else if (chosenAccountId) {
-          const [accRow] = await tx
-            .select()
-            .from(accounts)
-            .where(and(eq(accounts.id, chosenAccountId), eq(accounts.organizationId, ctx.organizationId)))
-            .limit(1);
-          if (accRow?.accountType === 'petty_cash' || String(expRow.description || '').startsWith('[PETTY CASH]')) {
-            voucherNumber = `PCV-${String(expRow.expense_date).slice(0, 4)}-${String(expRow.id).slice(0, 6).toUpperCase()}`;
-          }
-        }
-
-        const [saved] = await tx
-          .update(expenses)
-          .set({
-            status: String(decision),
-            accountId: chosenAccountId,
-            approvedBy: ctx.profileId,
-          })
-          .where(eq(expenses.id, expRow.id))
-          .returning();
-
-        await tx.insert(notifications).values({
-          organizationId: ctx.organizationId,
-          campusId: ctx.activeCampusId,
-          recipientLabel: 'all',
-          channel: 'in_app',
-          deliveryStatus: 'delivered',
-          eventCode: 'VOUCHER_DECISION',
-          title: `Voucher ${voucherNumber} ${decision === 'paid' ? 'Disbursed' : decision === 'approved' ? 'Approved' : 'Rejected'}`,
-          message: `${expRow.title} (PKR ${Number(expRow.amount).toLocaleString()}) marked ${decision} by ${ctx.fullName}.${reviewNotes ? ` Note: ${reviewNotes}` : ''}`,
-        });
-
-        return { saved, voucherNumber, prevStatus: expRow.status };
-      });
-
-      const actionLabel =
-        decision === 'paid'
-          ? 'DISBURSE_EXPENSE_VOUCHER'
-          : decision === 'approved'
-            ? 'APPROVE_EXPENSE_VOUCHER'
-            : 'REJECT_EXPENSE_VOUCHER';
-
-      await writeAuditLog({
-        organizationId: ctx.organizationId,
-        campusId: ctx.activeCampusId,
-        actorUserId: ctx.profileId,
-        actorName: ctx.fullName,
-        action: actionLabel,
-        module: 'accounting',
-        tableName: 'expenses',
-        recordId: result.saved.id,
-        previousValues: { status: result.prevStatus, voucherNumber: result.voucherNumber },
-        newValues: {
-          status: result.saved.status,
-          voucherNumber: result.voucherNumber,
-          accountId: result.saved.accountId,
-          reviewNotes,
-        },
-      });
-
-      res.json({ ok: true, voucher: result.saved, voucherNumber: result.voucherNumber });
-    } catch (err: any) {
-      if (err?.message === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Voucher not found in active campus.' });
-        return;
-      }
-      if (err?.message === 'ALREADY_PAID') {
-        res.status(409).json({ error: 'This voucher has already been disbursed to the ledger.' });
-        return;
-      }
-      if (err?.message === 'ALREADY_REJECTED') {
-        res.status(409).json({ error: 'Rejected vouchers cannot be approved or disbursed.' });
-        return;
-      }
-      if (err?.message === 'ALREADY_APPROVED') {
-        res.status(409).json({ error: 'Voucher is already approved and awaiting disbursement.' });
-        return;
-      }
-      if (err?.message === 'ACCOUNT_REQUIRED') {
-        res.status(400).json({ error: 'Please select a cash or bank account before disbursing.' });
-        return;
-      }
-      if (err?.message === 'ACCOUNT_NOT_FOUND' || err?.message === 'ACCOUNT_WRONG_CAMPUS') {
-        res.status(400).json({ error: 'Selected account does not belong to the active campus.' });
-        return;
-      }
-      if (err?.message === 'INSUFFICIENT_PETTY_CASH') {
-        res.status(409).json({ error: 'Insufficient Campus Petty Cash balance. Please replenish the imprest fund first.' });
-        return;
-      }
-      console.error('Voucher decision error:', err);
-      res.status(500).json({ error: 'Unable to process voucher decision.' });
+      const { saved, voucherNumber } = await decideVoucher(req.ctx!, String(req.params.id), req.body ?? {});
+      res.json({ ok: true, voucher: saved, voucherNumber });
+    } catch (err) {
+      sendError(res, err, 'Voucher decision error', 'Unable to process voucher decision.');
     }
   },
 );
@@ -2638,7 +2596,7 @@ feesAccountingPayrollRouter.post(
       }
 
       const pettyCashAcc = await ensureCampusPettyCashAccount(ctx.organizationId, ctx.activeCampusId);
-      const replRef = `PCR-${todayPK().replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`;
+      const replRef = `PCR-${todayPK().replace(/-/g, '')}-${uniqueCode()}`;
       const cleanRemarks = String(remarks || 'Campus petty cash imprest top-up').trim();
 
       const updatedBalance = await db.transaction(async (tx) => {
@@ -2651,7 +2609,7 @@ feesAccountingPayrollRouter.post(
         if (sourceAccountId && sourceAccountId !== 'external_cash_deposit') {
           if (sourceAccountId === pettyCashAcc.id) throw new Error('SAME_ACCOUNT');
           const lockedSource = await tx.execute(
-            sql`SELECT id, account_name, current_balance FROM accounts WHERE id = ${String(sourceAccountId)} AND organization_id = ${ctx.organizationId} FOR UPDATE`,
+            sql`SELECT id, account_name, current_balance FROM accounts WHERE id = ${String(sourceAccountId)} AND organization_id = ${ctx.organizationId} AND is_active AND (campus_id = ${ctx.activeCampusId} OR campus_id IS NULL) FOR UPDATE`,
           );
           const srcRow: any = lockedSource.rows[0];
           if (!srcRow) throw new Error('SOURCE_NOT_FOUND');
@@ -2744,15 +2702,8 @@ feesAccountingPayrollRouter.get(
       const ctx = req.ctx!;
       const todayIso = todayPK();
       const startDate =
-        typeof req.query.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.startDate)
-          ? req.query.startDate
-          : typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
-            ? req.query.date
-            : todayIso;
-      const endDate =
-        typeof req.query.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.endDate)
-          ? req.query.endDate
-          : startDate;
+        isoDate(req.query.startDate) ?? isoDate(req.query.date) ?? todayIso;
+      const endDate = isoDate(req.query.endDate) ?? startDate;
       const accountFilter = typeof req.query.accountId === 'string' ? req.query.accountId : 'all';
 
       const pettyCashAcc = await ensureCampusPettyCashAccount(ctx.organizationId, ctx.activeCampusId);
@@ -2772,23 +2723,17 @@ feesAccountingPayrollRouter.get(
 
       const accountMap = Object.fromEntries(allOrgAccounts.map((a) => [a.id, a]));
 
-      const rangeStart = new Date(`${startDate}T00:00:00.000Z`);
-      const rangeEnd = new Date(`${endDate}T23:59:59.999Z`);
+      // A school day is a day in Pakistan (UTC+5, no clock changes).
+      const rangeStart = new Date(`${startDate}T00:00:00.000+05:00`);
+      const rangeEnd = new Date(`${endDate}T23:59:59.999+05:00`);
 
-      const allCampusTxns = await db
-        .select()
-        .from(financialTransactions)
-        .where(
-          and(
-            eq(financialTransactions.organizationId, ctx.organizationId),
-            eq(financialTransactions.campusId, ctx.activeCampusId),
-          ),
-        )
-        .orderBy(asc(financialTransactions.txnDate));
-
-      const scopedTxns = allCampusTxns.filter(
-        (t) => targetAccountIds.length === 0 || targetAccountIds.includes(t.accountId),
-      );
+      const scopedTxns = targetAccountIds.length
+        ? await db
+            .select()
+            .from(financialTransactions)
+            .where(and(eq(financialTransactions.organizationId, ctx.organizationId), inArray(financialTransactions.accountId, targetAccountIds)))
+            .orderBy(asc(financialTransactions.txnDate))
+        : [];
 
       const isCreditTxn = (txnType: string) =>
         txnType === 'income' || txnType === 'petty_cash_replenishment';

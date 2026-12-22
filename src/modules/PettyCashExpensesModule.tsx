@@ -13,7 +13,7 @@ import {
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, KpiCard, EmptyState } from '../components/UiPrimitives';
 import { formatPKR, formatDateShort, downloadCsv } from '../lib/formatters';
-import { exportDailyLedgerPdf, exportExpenseVoucherPdf } from '../lib/dailyLedgerPdf';
+import { datePK, exportDailyLedgerPdf, exportExpenseVoucherPdf } from '../lib/dailyLedgerPdf';
 import { todayPK, monthStartPK } from '../lib/today';
 
 const EXPENSE_CATEGORIES = [
@@ -29,7 +29,10 @@ const EXPENSE_CATEGORIES = [
   'Campus Operations',
 ];
 
-export const PettyCashExpensesModule: React.FC = () => {
+/** Remounts on a campus change, so no account of the old campus stays selected. */
+export const PettyCashExpensesModule: React.FC = () => <PettyCashScreen key={useErp().activeCampusId} />;
+
+const PettyCashScreen: React.FC = () => {
   const { apiFetch, activeCampusId, bootstrap, can, notify } = useErp();
 
   const [tab, setTab] = useState<'vouchers' | 'imprest' | 'ledger'>('vouchers');
@@ -238,7 +241,7 @@ export const PettyCashExpensesModule: React.FC = () => {
   const handleExportDailyCsv = () => {
     if (!ledgerData) return;
     const rows = (ledgerData.entries || []).map((e: any) => [
-      String(e.txnDate).slice(0, 10),
+      datePK(e.txnDate),
       e.referenceNo,
       e.txnType,
       e.category,
@@ -622,7 +625,7 @@ export const PettyCashExpensesModule: React.FC = () => {
                   {overview.replenishments.map((r: any) => (
                     <tr key={r.id}>
                       <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500">
-                        {formatDateShort(r.txnDate)}
+                        {formatDateShort(datePK(r.txnDate))}
                       </td>
                       <td className="py-2.5 px-4 font-mono font-semibold text-indigo-900">{r.referenceNo}</td>
                       <td className="py-2.5 px-4 text-slate-700">{r.description}</td>
@@ -785,7 +788,7 @@ export const PettyCashExpensesModule: React.FC = () => {
                     {ledgerData.entries.map((entry: any) => (
                       <tr key={entry.id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                          {formatDateShort(entry.txnDate)}
+                          {formatDateShort(datePK(entry.txnDate))}
                         </td>
                         <td className="py-2.5 px-4 font-mono font-semibold text-indigo-900 whitespace-nowrap">
                           {entry.referenceNo}

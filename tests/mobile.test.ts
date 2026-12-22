@@ -11,6 +11,7 @@ import {
 } from '../src/db/schema.ts';
 import { sessionDashboardRouter } from '../src/server/routes/session-dashboard.ts';
 import { mobilePortalRouter } from '../src/server/routes/mobile-portal.ts';
+import { invoiceStatus } from '../src/server/invoices.ts';
 import { dispatchPendingPushes, expoSender, sendPushToProfiles, setPushSender } from '../src/server/push.ts';
 import { loadNotifications, visibleNotificationsFor } from '../src/server/notifications.ts';
 
@@ -57,6 +58,7 @@ after(async () => {
     await db.delete(notificationReads).where(inArray(notificationReads.profileId, [userA, userB]));
     await db.delete(deviceTokens).where(inArray(deviceTokens.profileId, [userA, userB]));
     if (created.length) await db.delete(notifications).where(inArray(notifications.id, created));
+    await db.delete(profiles).where(eq(profiles.id, userA));
   }
   await pool.end();
 });
@@ -138,9 +140,9 @@ test('admin KPIs match a row-by-row computation', { skip }, async () => {
   const { inv, att } = after;
   assert.equal(kpis.totalBilled, inv.reduce((s, i) => s + Number(i.totalAmount), 0));
   assert.equal(kpis.totalCollected, inv.reduce((s, i) => s + Number(i.paidAmount), 0));
-  assert.equal(kpis.overdueChallansCount, inv.filter((i) => i.status === 'overdue').length);
+  assert.equal(kpis.overdueChallansCount, inv.filter((i) => invoiceStatus(i) === 'overdue').length);
   const present = att.filter((a) => a.status === 'present' || a.status === 'late').length;
-  assert.equal(kpis.attendanceRate, att.length ? Number(((present / att.length) * 100).toFixed(1)) : 100);
+  assert.equal(kpis.attendanceRate, att.length ? Number(((present / att.length) * 100).toFixed(1)) : null);
 });
 
 test('device token registration moves a token to the newest owner', { skip }, async () => {
@@ -160,6 +162,7 @@ test('device token registration moves a token to the newest owner', { skip }, as
 test('push drops unregistered tokens and sends each direct notification once', { skip }, async () => {
   const good = `good-${crypto.randomUUID()}`;
   const dead = `dead-${crypto.randomUUID()}`;
+  await db.insert(profiles).values({ id: userA, organizationId: org.id, fullName: 'Push', email: `${userA}@test.invalid` });
   await db.insert(deviceTokens).values([{ token: good, profileId: userA, platform: 'ios' }, { token: dead, profileId: userA, platform: 'ios' }]);
   const sent: string[][] = [];
   setPushSender(async (tokens, payload) => {
@@ -172,6 +175,11 @@ test('push drops unregistered tokens and sends each direct notification once', {
   await dispatchPendingPushes();
   await dispatchPendingPushes();
   assert.equal(sent.filter((s) => s[0] === 'direct-push').length, 1);
+  await db.update(profiles).set({ isActive: false }).where(eq(profiles.id, userA));
+  await addNotification({ recipientProfileId: userA, title: 'after-removal' });
+  await dispatchPendingPushes();
+  assert.equal(sent.filter((s) => s[0] === 'after-removal').length, 0, 'someone whose access was removed gets no more pushes');
+  await db.update(profiles).set({ isActive: true }).where(eq(profiles.id, userA));
   setPushSender(async () => { throw new Error('fcm down'); });
   await addNotification({ recipientProfileId: userA });
   await dispatchPendingPushes(); // must not throw

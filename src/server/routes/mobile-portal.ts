@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { eq, and, desc, asc, inArray, sql } from 'drizzle-orm';
+import { eq, and, desc, asc, getTableColumns, inArray, lte, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   organizations,
@@ -19,8 +19,6 @@ import {
   quizAttempts,
   bookIssues,
   libraryBooks,
-  announcements,
-  notifications,
   employees,
   teacherAssignments,
   classes,
@@ -34,8 +32,13 @@ import {
   deviceTokens,
 } from '../../db/schema.ts';
 import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
-import { deriveOneBillConsumerId, resolveGatewayFlags } from '../paymentGateways.ts';
-import { loadNotifications, markNotificationsRead } from '../notifications.ts';
+import { canDecide } from '../approvals.ts';
+import { auditScope } from '../audit.ts';
+import { invoiceView, onlinePaymentsLive } from '../invoices.ts';
+import { resolveGatewayFlags } from '../paymentGateways.ts';
+import { announcementsFor, loadNotifications, markNotificationsRead, notificationFeed } from '../notifications.ts';
+import { teacherSections } from '../scope.ts';
+import { todayPK } from '../../lib/today.ts';
 
 export const mobilePortalRouter = Router();
 
@@ -59,7 +62,7 @@ function categorizeNotification(eventCode: string): 'fee_alert' | 'attendance_al
 type ErpContext = NonNullable<ErpRequest['ctx']>;
 
 /** The student payload shared by the student and parent portals. Callers check access to `targetStudentId` first. */
-async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
+async function buildStudentPortal(ctx: ErpContext, targetStudentId: string, viewAs: 'student' | 'parent' = 'student') {
   const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
   const [student] = await db
     .select()
@@ -85,20 +88,22 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
   const att = await db
     .select()
     .from(studentAttendance)
-    .where(and(eq(studentAttendance.studentId, student.id), eq(studentAttendance.academicYearId, ctx.activeAcademicYearId)))
+    // Up to today: approved leave is recorded ahead of time.
+    .where(and(eq(studentAttendance.studentId, student.id), eq(studentAttendance.academicYearId, ctx.activeAcademicYearId), lte(studentAttendance.attendanceDate, todayPK())))
     .orderBy(desc(studentAttendance.attendanceDate));
 
   const presentDays = att.filter((a) => a.status === 'present' || a.status === 'late').length;
   const lateDays = att.filter((a) => a.status === 'late').length;
   const absentDays = att.filter((a) => a.status === 'absent').length;
-  const attendanceRate = att.length > 0 ? Number(((presentDays / att.length) * 100).toFixed(1)) : 100;
+  const attendanceRate = att.length > 0 ? Number(((presentDays / att.length) * 100).toFixed(1)) : null;
   const threshold = org?.settings?.attendanceLowThreshold ?? 75;
 
-  const invs = await db
-    .select()
-    .from(invoices)
-    .where(eq(invoices.studentId, student.id))
-    .orderBy(desc(invoices.billingMonth));
+  // A staff preview shows money only to staff who may see fees.
+  const own = ctx.linkedStudentId === student.id || ctx.linkedStudentIds.includes(student.id);
+  const seesFees = own || hasPermission(ctx.permissions, 'fees.view');
+  const invs = seesFees
+    ? (await db.select().from(invoices).where(eq(invoices.studentId, student.id)).orderBy(desc(invoices.billingMonth))).map(invoiceView(org))
+    : [];
 
   const pays = await db
     .select()
@@ -110,7 +115,7 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
   const totalBilled = invs.reduce((s, i) => s + Number(i.totalAmount), 0);
   const totalPaid = invs.reduce((s, i) => s + Number(i.paidAmount), 0);
   const pendingBalance = Math.max(0, totalBilled - totalPaid);
-  const unpaidInvoices = invs.filter((i) => i.status !== 'paid');
+  const unpaidInvoices = invs.filter((i) => i.status !== 'paid' && i.status !== 'void');
 
   const reports = await db
     .select({ report: reportCards, exam: examinations })
@@ -118,8 +123,12 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
     .innerJoin(examinations, eq(reportCards.examinationId, examinations.id))
     .where(eq(reportCards.studentId, student.id));
 
-  const tt = enr ? await db.select().from(timetableEntries).where(eq(timetableEntries.sectionId, enr.sectionId)) : [];
-  const hw = enr ? await db.select().from(assignments).where(eq(assignments.sectionId, enr.sectionId)) : [];
+  const tt = enr
+    ? await db.select().from(timetableEntries).where(and(eq(timetableEntries.sectionId, enr.sectionId), eq(timetableEntries.academicYearId, ctx.activeAcademicYearId)))
+    : [];
+  const hw = enr
+    ? await db.select().from(assignments).where(and(eq(assignments.sectionId, enr.sectionId), eq(assignments.academicYearId, ctx.activeAcademicYearId)))
+    : [];
   const subs = await db.select().from(assignmentSubmissions).where(eq(assignmentSubmissions.studentId, student.id));
   const quizList = enr ? await db.select().from(quizzes).where(eq(quizzes.sectionId, enr.sectionId)) : [];
   const attempts = await db.select().from(quizAttempts).where(eq(quizAttempts.studentId, student.id));
@@ -129,12 +138,9 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
     .innerJoin(libraryBooks, eq(bookIssues.bookId, libraryBooks.id))
     .where(eq(bookIssues.studentId, student.id));
 
-  const orgAnnouncements = await db
-    .select()
-    .from(announcements)
-    .where(eq(announcements.organizationId, ctx.organizationId))
-    .orderBy(desc(announcements.publishedAt))
-    .limit(10);
+  // The family's own view even for a staff preview, so the preview shows what the family would see.
+  const viewer = { effectiveRole: viewAs, profileId: ctx.profileId, organizationId: ctx.organizationId, linkedStudentId: student.id };
+  const orgAnnouncements = await announcementsFor(viewer, 10);
 
   // Derive live student-specific fee & attendance alerts alongside persisted notifications
   const liveAlerts: any[] = [];
@@ -150,7 +156,7 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
       isRead: false,
     });
   }
-  if (att.length > 0 && attendanceRate < threshold) {
+  if (attendanceRate != null && attendanceRate < threshold) {
     liveAlerts.push({
       id: `live-att-low`,
       category: 'attendance_alert',
@@ -162,8 +168,7 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
     });
   }
 
-  // Family filter even for an admin preview, so the preview shows what the student would see.
-  const persisted = await loadNotifications({ effectiveRole: 'student', profileId: ctx.profileId, organizationId: ctx.organizationId, linkedStudentId: student.id }, 30);
+  const persisted = await loadNotifications(viewer, 30);
   const mappedPersisted = persisted.map((n) => ({
     id: n.id,
     category: categorizeNotification(n.eventCode),
@@ -195,19 +200,17 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
       totalDays: att.length,
       attendanceRate,
       threshold,
-      isLowAttendance: att.length > 0 && attendanceRate < threshold,
+      isLowAttendance: attendanceRate != null && attendanceRate < threshold,
       recentRecords: att.slice(0, 20),
     },
-    fees: {
+    fees: seesFees && {
       totalBilled,
       totalPaid,
       pendingBalance,
       overdueCount: invs.filter((i) => i.status === 'overdue').length,
       paymentGateways: resolveGatewayFlags(org?.settings?.paymentGateways),
-      invoices: invs.map((inv) => ({
-        ...inv,
-        oneBillNumber: deriveOneBillConsumerId(inv.invoiceNumber, inv.id),
-      })),
+      onlinePaymentsLive: onlinePaymentsLive(org),
+      invoices: invs,
       recentPayments: pays,
     },
     academics: {
@@ -220,9 +223,7 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string) {
       reportCards: reports,
       libraryIssues: books,
     },
-    announcements: orgAnnouncements.filter(
-      (a) => (!a.campusId || a.campusId === student.campusId) && a.targetRoles.some((r) => /all|student|parent/i.test(r)),
-    ),
+    announcements: orgAnnouncements,
     notifications: [...liveAlerts, ...mappedPersisted],
   };
 }
@@ -244,6 +245,14 @@ mobilePortalRouter.get('/mobile/student', async (req: ErpRequest, res) => {
 
     let targetStudentId = ctx.linkedStudentId;
     if (canAdminPreview && typeof req.query.studentId === 'string' && req.query.studentId) {
+      const [asked] = await db
+        .select({ campusId: students.campusId })
+        .from(students)
+        .where(and(eq(students.id, req.query.studentId), eq(students.organizationId, ctx.organizationId)));
+      if (!asked || (!ctx.orgWideAccess && !ctx.campusAccessIds.includes(asked.campusId))) {
+        res.status(404).json({ error: 'Student record not found.' });
+        return;
+      }
       targetStudentId = req.query.studentId;
     } else if (!targetStudentId && canAdminPreview) {
       const [firstStu] = await db
@@ -303,7 +312,7 @@ mobilePortalRouter.get('/mobile/parent', requirePermission('parent_portal.view')
       sectionName: r.sectionName,
     }));
     const selectedId = requested || children[0]?.id;
-    const selected = selectedId ? await buildStudentPortal(ctx, selectedId) : null;
+    const selected = selectedId ? await buildStudentPortal(ctx, selectedId, 'parent') : null;
     res.json({ portal: 'parent', children, selected, notifications: selected?.notifications ?? [] });
   } catch (err) {
     console.error('Mobile parent portal error:', err);
@@ -376,7 +385,14 @@ mobilePortalRouter.get('/mobile/teacher', async (req: ErpRequest, res) => {
     const sectionMap = Object.fromEntries(orgSections.map((s) => [s.id, s.name]));
     const subjectMap = Object.fromEntries(orgSubjects.map((s) => [s.id, s.name]));
 
-    const sectionIds = Array.from(new Set(tAssigns.map((a) => a.sectionId)));
+    // A class teacher marks the register even without teaching a subject there.
+    const ownSections = await teacherSections({ ...ctx, effectiveRole: 'teacher', linkedEmployeeId: teacher.id });
+    const classTeacherOnly = orgSections
+      .filter((s) => ownSections?.has(s.id) && !tAssigns.some((a) => a.sectionId === s.id))
+      .map((s) => ({ id: `class-teacher-${s.id}`, classId: s.classId, sectionId: s.id, subjectId: null, teacherId: teacher.id }));
+    const taught = [...tAssigns, ...classTeacherOnly];
+
+    const sectionIds = Array.from(new Set(taught.map((a) => a.sectionId)));
     const enrRows =
       sectionIds.length > 0
         ? await db
@@ -410,7 +426,7 @@ mobilePortalRouter.get('/mobile/teacher', async (req: ErpRequest, res) => {
     const myAtt = await db
       .select()
       .from(staffAttendance)
-      .where(eq(staffAttendance.employeeId, teacher.id))
+      .where(and(eq(staffAttendance.employeeId, teacher.id), lte(staffAttendance.attendanceDate, todayPK())))
       .orderBy(desc(staffAttendance.attendanceDate))
       .limit(15);
 
@@ -420,12 +436,8 @@ mobilePortalRouter.get('/mobile/teacher', async (req: ErpRequest, res) => {
       .where(and(eq(leaveApplications.organizationId, ctx.organizationId), eq(leaveApplications.employeeId, teacher.id)))
       .orderBy(desc(leaveApplications.createdAt));
 
-    const orgAnnouncements = await db
-      .select()
-      .from(announcements)
-      .where(eq(announcements.organizationId, ctx.organizationId))
-      .orderBy(desc(announcements.publishedAt))
-      .limit(10);
+    const viewer = { effectiveRole: 'teacher', profileId: ctx.profileId, organizationId: ctx.organizationId, campusAccessIds: ctx.campusAccessIds };
+    const orgAnnouncements = await announcementsFor(viewer, 10);
 
     const liveAlerts: any[] = [];
     if (ungradedCount > 0) {
@@ -440,7 +452,7 @@ mobilePortalRouter.get('/mobile/teacher', async (req: ErpRequest, res) => {
       });
     }
 
-    const persisted = await loadNotifications({ effectiveRole: 'teacher', profileId: ctx.profileId, organizationId: ctx.organizationId, campusAccessIds: ctx.campusAccessIds }, 25);
+    const persisted = await loadNotifications(viewer, 25);
     const teacherNotifs = persisted.map((n) => ({
       id: n.id,
       category: categorizeNotification(n.eventCode),
@@ -463,11 +475,11 @@ mobilePortalRouter.get('/mobile/teacher', async (req: ErpRequest, res) => {
         fullName: `${teacher.firstName} ${teacher.lastName}`,
         qrPayload: `TALEEMCORE:EMP:${teacher.employeeCode}`,
       },
-      assignedClasses: tAssigns.map((a) => ({
+      assignedClasses: taught.map((a) => ({
         ...a,
         className: classMap[a.classId] || '—',
         sectionName: sectionMap[a.sectionId] || '—',
-        subjectName: subjectMap[a.subjectId] || '—',
+        subjectName: a.subjectId ? subjectMap[a.subjectId] || '—' : 'Class teacher',
         studentCount: enrRows.filter((e) => e.sectionId === a.sectionId).length,
       })),
       timetable: tt.map((t) => ({
@@ -530,44 +542,54 @@ mobilePortalRouter.get(
         .select({
           billed: sql<string>`coalesce(sum(${invoices.totalAmount}), 0)`,
           collected: sql<string>`coalesce(sum(${invoices.paidAmount}), 0)`,
-          overdue: sql<number>`(count(*) filter (where ${invoices.status} = 'overdue'))::int`,
+          overdue: sql<number>`(count(*) filter (where ${invoices.status} <> 'void' and ${invoices.totalAmount} - ${invoices.paidAmount} > 0.01 and ${invoices.dueDate} < ${todayPK()}))::int`,
         })
         .from(invoices)
         .where(and(eq(invoices.organizationId, ctx.organizationId), eq(invoices.campusId, ctx.activeCampusId)));
       const [attAgg] = await db
         .select({ total: count, present: sql<number>`(count(*) filter (where ${studentAttendance.status} in ('present', 'late')))::int` })
         .from(studentAttendance)
-        .where(and(eq(studentAttendance.organizationId, ctx.organizationId), eq(studentAttendance.campusId, ctx.activeCampusId)));
+        .where(and(eq(studentAttendance.organizationId, ctx.organizationId), eq(studentAttendance.campusId, ctx.activeCampusId), lte(studentAttendance.attendanceDate, todayPK())));
 
-      const pendingLeaves = await db
-        .select()
-        .from(leaveApplications)
-        .where(and(eq(leaveApplications.organizationId, ctx.organizationId), eq(leaveApplications.status, 'pending')))
-        .orderBy(desc(leaveApplications.createdAt));
-
-      const pendingCorrections = await db
-        .select()
-        .from(correctionRequests)
-        .where(and(eq(correctionRequests.organizationId, ctx.organizationId), eq(correctionRequests.status, 'pending')))
-        .orderBy(desc(correctionRequests.createdAt));
-
-      const pendingExpenses = await db
-        .select()
-        .from(expenses)
-        .where(and(eq(expenses.organizationId, ctx.organizationId), eq(expenses.campusId, ctx.activeCampusId), eq(expenses.status, 'pending')))
-        .orderBy(desc(expenses.createdAt));
-
-      const pendingAdmissions = await db
-        .select()
-        .from(admissionApplications)
-        .where(eq(admissionApplications.organizationId, ctx.organizationId))
-        .orderBy(desc(admissionApplications.createdAt));
-      const openAdmissions = pendingAdmissions.filter((a) => !['approved', 'enrolled', 'rejected'].includes(a.status));
+      // Only what this person can decide, on the campus they are looking at.
+      const waiting = (t: typeof leaveApplications | typeof correctionRequests | typeof expenses) =>
+        and(eq(t.organizationId, ctx.organizationId), eq(t.campusId, ctx.activeCampusId), eq(t.status, 'pending'));
+      const pendingLeaves = canDecide(ctx, 'leave')
+        ? await db
+            .select({
+              ...getTableColumns(leaveApplications),
+              applicantName: sql<string | null>`coalesce(${students.firstName} || ' ' || ${students.lastName}, ${employees.firstName} || ' ' || ${employees.lastName})`,
+            })
+            .from(leaveApplications)
+            .leftJoin(students, eq(students.id, leaveApplications.studentId))
+            .leftJoin(employees, eq(employees.id, leaveApplications.employeeId))
+            .where(waiting(leaveApplications))
+            .orderBy(desc(leaveApplications.createdAt))
+        : [];
+      const pendingCorrections = canDecide(ctx, 'correction')
+        ? await db.select().from(correctionRequests).where(waiting(correctionRequests)).orderBy(desc(correctionRequests.createdAt))
+        : [];
+      const pendingExpenses = canDecide(ctx, 'expense')
+        ? await db.select().from(expenses).where(waiting(expenses)).orderBy(desc(expenses.createdAt))
+        : [];
+      const openAdmissions = canDecide(ctx, 'admission')
+        ? await db
+            .select()
+            .from(admissionApplications)
+            .where(
+              and(
+                eq(admissionApplications.organizationId, ctx.organizationId),
+                eq(admissionApplications.campusId, ctx.activeCampusId),
+                inArray(admissionApplications.status, ['new', 'under_review', 'documents_required']),
+              ),
+            )
+            .orderBy(desc(admissionApplications.createdAt))
+        : [];
 
       const recentLogs = await db
         .select()
         .from(auditLogs)
-        .where(eq(auditLogs.organizationId, ctx.organizationId))
+        .where(auditScope(ctx))
         .orderBy(desc(auditLogs.createdAt))
         .limit(15);
 
@@ -575,6 +597,7 @@ mobilePortalRouter.get(
 
       const totalBilled = Number(invAgg.billed);
       const totalCollected = Number(invAgg.collected);
+      const seesFees = hasPermission(ctx.permissions, 'fees.view');
 
       const totalPendingApprovals =
         pendingLeaves.length + pendingCorrections.length + pendingExpenses.length + openAdmissions.length;
@@ -591,7 +614,7 @@ mobilePortalRouter.get(
           isRead: false,
         });
       }
-      if (invAgg.overdue > 0) {
+      if (seesFees && invAgg.overdue > 0) {
         liveAdminAlerts.push({
           id: 'live-admin-overdue',
           category: 'fee_alert',
@@ -610,11 +633,11 @@ mobilePortalRouter.get(
         kpis: {
           activeStudents: stuAgg.active,
           activeTeachers: empAgg.teachers,
-          attendanceRate: attAgg.total > 0 ? Number(((attAgg.present / attAgg.total) * 100).toFixed(1)) : 100,
-          totalBilled,
-          totalCollected,
-          outstandingFees: Math.max(0, totalBilled - totalCollected),
-          overdueChallansCount: invAgg.overdue,
+          attendanceRate: attAgg.total > 0 ? Number(((attAgg.present / attAgg.total) * 100).toFixed(1)) : null,
+          totalBilled: seesFees ? totalBilled : null,
+          totalCollected: seesFees ? totalCollected : null,
+          outstandingFees: seesFees ? Math.max(0, totalBilled - totalCollected) : null,
+          overdueChallansCount: seesFees ? invAgg.overdue : null,
           pendingApprovalsCount: totalPendingApprovals,
         },
         pendingApprovals: {
@@ -653,13 +676,14 @@ mobilePortalRouter.get('/mobile/notifications', async (req: ErpRequest, res) => 
     const ctx = req.ctx!;
     const categoryFilter = typeof req.query.category === 'string' ? req.query.category : 'all';
 
-    const mapped = (await loadNotifications(ctx, 60))
+    const { items, unreadCount } = await notificationFeed(ctx);
+    const mapped = items
       .map((n) => ({ ...n, category: categorizeNotification(n.eventCode) }))
       .filter((n) => (categoryFilter === 'all' ? true : n.category === categoryFilter));
 
     res.json({
       role: ctx.effectiveRole,
-      unreadCount: mapped.filter((m) => !m.isRead).length,
+      unreadCount,
       notifications: mapped,
     });
   } catch (err) {

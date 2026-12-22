@@ -69,6 +69,12 @@ test('outbox drops a write the server rejects and never sends another user\'s qu
   assert.deepEqual(sent, ['good']);
 });
 
+test('outbox keeps a write that is only blocked until the password is changed', async () => {
+  const box = createOutbox(memory(), async () => { throw new ApiError(403, 'Change your password', undefined, 'PASSWORD_CHANGE_REQUIRED'); });
+  await box.add({ key: 'a', uid: 'u', body: 1 });
+  assert.deepEqual(await box.flush('u'), { pending: 1, rejected: [] });
+});
+
 test('concurrent flushes do not send an item twice', async () => {
   let sends = 0;
   const box = createOutbox(memory(), async () => { sends++; await new Promise((r) => setTimeout(r, 10)); });

@@ -104,6 +104,7 @@ export const ExaminationsModule: React.FC = () => {
   const [scaleIsDefault, setScaleIsDefault] = useState(false);
   const [scaleRules, setScaleRules] = useState<ReportCardGradingRule[]>(SCALE_PRESETS[0].rules);
   const [savingScale, setSavingScale] = useState(false);
+  const [saving, setSaving] = useState(false); // new exam, new paper or marks sheet
 
   const campusClasses = useMemo(
     () => (bootstrap?.classes || []).filter((c) => c.campusId === activeCampusId),
@@ -163,10 +164,6 @@ export const ExaminationsModule: React.FC = () => {
         setScaleIsDefault(def.isDefault);
         setScaleRules(def.rules.map((r) => ({ ...r })));
       }
-      setExamForm((prev) => ({
-        ...prev,
-        gradingScaleId: prev.gradingScaleId || nextScales.find((s) => s.isDefault)?.id || nextScales[0]?.id || '',
-      }));
     } catch (err: any) {
       notify(err.message, 'error');
     }
@@ -174,10 +171,21 @@ export const ExaminationsModule: React.FC = () => {
 
   useEffect(() => {
     loadExamsAndScales();
+  }, [activeCampusId, activeAcademicYearId]);
+
+  // Classes and sections belong to one campus.
+  useEffect(() => {
+    setFilterClassId('');
+    setFilterSectionId('');
+    setPaperForm((prev) => ({ ...prev, classId: '' }));
   }, [activeCampusId]);
 
+  const defaultScaleId = (gradingScales.find((s) => s.isDefault) || gradingScales[0])?.id || '';
   const activeExam = exams.find((e) => e.id === selectedExamId) || exams[0];
   const papersForExam = examSubjects.filter((es) => es.examinationId === activeExam?.id);
+  const activePaperId = (papersForExam.find((p) => p.id === selectedExamSubId) || papersForExam[0])?.id || '';
+  const paperBlocked =
+    (!campusClasses.length || !bootstrap?.subjects.length) && 'Add a class and a subject in Academics first.';
 
   const loadReportCards = useCallback(
     async (examId: string) => {
@@ -207,23 +215,34 @@ export const ExaminationsModule: React.FC = () => {
   );
 
   useEffect(() => {
-    if (!activeExam) return;
-    setBuilderScaleId(activeExam.gradingScaleId || gradingScales.find((s) => s.isDefault)?.id || '');
-    if (papersForExam.length && !papersForExam.some((p) => p.id === selectedExamSubId)) {
-      setSelectedExamSubId(papersForExam[0].id);
+    if (!activeExam) {
+      // Another campus or year without exams: do not keep showing the previous one's cards.
+      setReportCards([]);
+      setActiveReportScale(null);
+      return;
     }
+    setBuilderScaleId(activeExam.gradingScaleId || defaultScaleId);
     loadReportCards(activeExam.id);
   }, [activeExam?.id, filterClassId, filterSectionId]);
 
   useEffect(() => {
-    if (!activeExam || !selectedExamSubId) {
-      setMarksSheet(null);
-      return;
-    }
-    apiFetch(`/api/exams/${activeExam.id}/marks?examinationSubjectId=${selectedExamSubId}`)
-      .then((res) => setMarksSheet(res))
-      .catch(() => setMarksSheet(null));
-  }, [activeExam?.id, selectedExamSubId, apiFetch]);
+    setMarksSheet(null);
+    if (!activeExam || !activePaperId) return;
+    let current = true;
+    apiFetch(`/api/exams/${activeExam.id}/marks?examinationSubjectId=${activePaperId}`)
+      .then((res) => current && setMarksSheet(res))
+      .catch((err) => current && notify(err.message, 'error'));
+    return () => {
+      current = false;
+    };
+  }, [activeExam?.id, activePaperId, apiFetch, notify]);
+
+  // Only edited rows are saved, so another teacher's marks on the same sheet are left alone.
+  const editMark = (idx: number, patch: Record<string, unknown>) =>
+    setMarksSheet((prev: any) => ({
+      ...prev,
+      students: prev.students.map((r: any, i: number) => (i === idx ? { ...r, ...patch, edited: true } : r)),
+    }));
 
   const filteredReportCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -258,7 +277,7 @@ export const ExaminationsModule: React.FC = () => {
       const draft = remarkDrafts[row.reportCard.id];
       const campusName = bootstrap?.campuses.find((c) => c.id === activeCampusId)?.name || 'Main Campus';
       const academicYearLabel =
-        bootstrap?.academicYears.find((y) => y.id === activeAcademicYearId)?.name ||
+        bootstrap?.academicYears.find((y) => y.id === (activeExam?.academicYearId || activeAcademicYearId))?.name ||
         bootstrap?.academicYears.find((y) => y.isActive)?.name ||
         'AY 2026-27';
       const resolvedScale =
@@ -311,8 +330,12 @@ export const ExaminationsModule: React.FC = () => {
 
   const handleCreateExam = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     try {
-      const res = await apiFetch('/api/exams', { method: 'POST', body: JSON.stringify(examForm) });
+      const res = await apiFetch('/api/exams', {
+        method: 'POST',
+        body: JSON.stringify({ ...examForm, gradingScaleId: examForm.gradingScaleId || defaultScaleId }),
+      });
       notify('Examination created.');
       setCreateOpen(false);
       setSelectedExamId(res.examination.id);
@@ -320,12 +343,15 @@ export const ExaminationsModule: React.FC = () => {
       resetExamForm();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleAddPaper = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeExam) return;
+    setSaving(true);
     try {
       await apiFetch(`/api/exams/${activeExam.id}/subjects`, {
         method: 'POST',
@@ -341,22 +367,30 @@ export const ExaminationsModule: React.FC = () => {
       resetPaperForm();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleSaveMarks = async () => {
-    if (!activeExam || !selectedExamSubId || !marksSheet) return;
+    if (!activeExam || !marksSheet) return;
+    const entries = marksSheet.students.filter((st: any) => st.edited);
+    if (!entries.length) {
+      notify('No marks were changed.', 'info');
+      return;
+    }
+    setSaving(true);
     try {
       await apiFetch(`/api/exams/${activeExam.id}/marks/bulk`, {
         method: 'POST',
-        body: JSON.stringify({
-          examinationSubjectId: selectedExamSubId,
-          entries: marksSheet.students,
-        }),
+        body: JSON.stringify({ examinationSubjectId: marksSheet.examSubject.id, entries }),
       });
+      setMarksSheet((prev: any) => prev && { ...prev, students: prev.students.map((st: any) => (entries.includes(st) ? { ...st, edited: false } : st)) });
       notify('Exam marks saved.');
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -383,15 +417,28 @@ export const ExaminationsModule: React.FC = () => {
     }
   };
 
-  const handleSaveRowRemarks = async (reportCardId: string) => {
+  const canEditTeacherRemarks = can('exams.marks');
+  const canEditPrincipalRemarks = can('exams.publish');
+  const canEditRemarks = canEditTeacherRemarks || canEditPrincipalRemarks;
+
+  /** Only what this user changed and may change, so a stale page cannot overwrite someone else's remark. */
+  const changedRemarks = (reportCard: any) => {
+    const draft = remarkDrafts[reportCard.id];
+    const changes: { teacherRemarks?: string; principalRemarks?: string } = {};
+    if (!draft) return changes;
+    if (canEditTeacherRemarks && draft.teacherRemarks !== (reportCard.teacherRemarks || '')) changes.teacherRemarks = draft.teacherRemarks;
+    if (canEditPrincipalRemarks && draft.principalRemarks !== (reportCard.principalRemarks || '')) changes.principalRemarks = draft.principalRemarks;
+    return changes;
+  };
+
+  const handleSaveRowRemarks = async (reportCard: any) => {
     if (!activeExam) return;
-    const draft = remarkDrafts[reportCardId];
-    if (!draft) return;
+    const reportCardId = reportCard.id;
     setSavingRowId(reportCardId);
     try {
       await apiFetch(`/api/exams/${activeExam.id}/report-cards/${reportCardId}`, {
         method: 'PATCH',
-        body: JSON.stringify(draft),
+        body: JSON.stringify(changedRemarks(reportCard)),
       });
       notify('Report card remarks updated.');
       await loadReportCards(activeExam.id);
@@ -403,14 +450,16 @@ export const ExaminationsModule: React.FC = () => {
   };
 
   const handleSaveAllRemarks = async () => {
-    if (!activeExam || filteredReportCards.length === 0) return;
+    if (!activeExam) return;
+    const entries = filteredReportCards
+      .map((r) => ({ reportCardId: r.reportCard.id, ...changedRemarks(r.reportCard) }))
+      .filter((entry) => Object.keys(entry).length > 1);
+    if (!entries.length) {
+      notify('No remarks were changed.', 'info');
+      return;
+    }
     setSavingAllRemarks(true);
     try {
-      const entries = filteredReportCards.map((r) => ({
-        reportCardId: r.reportCard.id,
-        teacherRemarks: remarkDrafts[r.reportCard.id]?.teacherRemarks ?? r.reportCard.teacherRemarks ?? '',
-        principalRemarks: remarkDrafts[r.reportCard.id]?.principalRemarks ?? r.reportCard.principalRemarks ?? '',
-      }));
       const res = await apiFetch(`/api/exams/${activeExam.id}/report-cards/bulk-remarks`, {
         method: 'POST',
         body: JSON.stringify({ entries }),
@@ -467,6 +516,7 @@ export const ExaminationsModule: React.FC = () => {
   };
 
   const handleDeleteScale = async (scaleId: string) => {
+    setSavingScale(true);
     try {
       const res = await apiFetch(`/api/exams/grading-scales/${scaleId}`, { method: 'DELETE' });
       const next = res.gradingScales || [];
@@ -476,10 +526,10 @@ export const ExaminationsModule: React.FC = () => {
       await refreshBootstrap();
     } catch (err: any) {
       notify(err.message, 'error');
+    } finally {
+      setSavingScale(false);
     }
   };
-
-  const canEditRemarks = can('exams.marks') || can('exams.publish');
 
   return (
     <div className="space-y-6">
@@ -574,9 +624,9 @@ export const ExaminationsModule: React.FC = () => {
         <div className="space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <KpiCard label="Report Cards" value={builderSummary.total} hint={filterClassId ? classMap[filterClassId] : 'All classes'} />
-            <KpiCard label="Pass Rate" value={`${builderSummary.passRate}%`} hint="Based on passing threshold" />
-            <KpiCard label="Top Score" value={`${builderSummary.topPct}%`} hint="Highest aggregate percentage" />
-            <KpiCard label="Avg Attendance" value={`${builderSummary.avgAttendance}%`} hint="Academic year term summary" />
+            <KpiCard label="Pass Rate" value={builderSummary.total ? `${builderSummary.passRate}%` : '—'} hint="Based on passing threshold" />
+            <KpiCard label="Top Score" value={builderSummary.total ? `${builderSummary.topPct}%` : '—'} hint="Highest aggregate percentage" />
+            <KpiCard label="Avg Attendance" value={builderSummary.total ? `${builderSummary.avgAttendance}%` : '—'} hint="Academic year term summary" />
           </div>
 
           {/* Builder Toolbar */}
@@ -701,9 +751,7 @@ export const ExaminationsModule: React.FC = () => {
                       principalRemarks: r.reportCard.principalRemarks || '',
                     };
                     const att = r.attendanceSummary;
-                    const dirty =
-                      draft.teacherRemarks !== (r.reportCard.teacherRemarks || '') ||
-                      draft.principalRemarks !== (r.reportCard.principalRemarks || '');
+                    const dirty = Object.keys(changedRemarks(r.reportCard)).length > 0;
 
                     return (
                       <tr key={r.reportCard.id} className="hover:bg-slate-50/70 align-top">
@@ -736,13 +784,13 @@ export const ExaminationsModule: React.FC = () => {
                         <td className="py-3 px-3 font-mono whitespace-nowrap">
                           <div className="font-semibold text-slate-800">{att?.attendanceRate ?? 100}%</div>
                           <div className="text-[11px] text-slate-500">
-                            {att?.presentDays ?? 0}/{att?.totalDays ?? 0} days · {att?.absentDays ?? 0} abs
+                            {(att?.presentDays ?? 0) + (att?.lateDays ?? 0)}/{att?.totalDays ?? 0} days · {att?.absentDays ?? 0} abs
                           </div>
                         </td>
                         <td className="py-3 px-3">
                           <textarea
                             rows={2}
-                            disabled={!canEditRemarks}
+                            disabled={!canEditTeacherRemarks}
                             value={draft.teacherRemarks}
                             onChange={(e) =>
                               setRemarkDrafts((prev) => ({
@@ -757,7 +805,7 @@ export const ExaminationsModule: React.FC = () => {
                         <td className="py-3 px-3">
                           <textarea
                             rows={2}
-                            disabled={!canEditRemarks}
+                            disabled={!canEditPrincipalRemarks}
                             value={draft.principalRemarks}
                             onChange={(e) =>
                               setRemarkDrafts((prev) => ({
@@ -774,7 +822,7 @@ export const ExaminationsModule: React.FC = () => {
                             {canEditRemarks && dirty && (
                               <button
                                 type="button"
-                                onClick={() => handleSaveRowRemarks(r.reportCard.id)}
+                                onClick={() => handleSaveRowRemarks(r.reportCard)}
                                 disabled={savingRowId === r.reportCard.id}
                                 className="inline-flex items-center gap-1 px-2 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded hover:bg-emerald-100 cursor-pointer"
                               >
@@ -887,7 +935,8 @@ export const ExaminationsModule: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleDeleteScale(editingScaleId)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded hover:bg-rose-100 font-semibold cursor-pointer whitespace-nowrap"
+                    disabled={savingScale}
+                    className="disabled:opacity-50 inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded hover:bg-rose-100 font-semibold cursor-pointer whitespace-nowrap"
                   >
                     <Trash2 className="w-3.5 h-3.5" /> Delete Scale
                   </button>
@@ -1055,7 +1104,7 @@ export const ExaminationsModule: React.FC = () => {
         <div className="bg-white border border-slate-200 rounded-lg">
           <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <select
-              value={selectedExamSubId}
+              value={activePaperId}
               onChange={(e) => setSelectedExamSubId(e.target.value)}
               className="text-xs border border-slate-200 rounded px-3 py-2 bg-white"
             >
@@ -1069,9 +1118,10 @@ export const ExaminationsModule: React.FC = () => {
             {can('exams.marks') && marksSheet && (
               <button
                 onClick={handleSaveMarks}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-800 text-white text-xs font-semibold rounded cursor-pointer whitespace-nowrap"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-800 text-white text-xs font-semibold rounded cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
-                <Save className="w-3.5 h-3.5" /> Save Subject Marks
+                <Save className="w-3.5 h-3.5" /> {saving ? 'Saving...' : 'Save Subject Marks'}
               </button>
             )}
           </div>
@@ -1102,14 +1152,7 @@ export const ExaminationsModule: React.FC = () => {
                         max={marksSheet.examSubject.totalMarks}
                         disabled={st.isAbsent || !can('exams.marks')}
                         value={st.isAbsent ? '' : st.obtainedMarks}
-                        onChange={(e) =>
-                          setMarksSheet((prev: any) => ({
-                            ...prev,
-                            students: prev.students.map((r: any, i: number) =>
-                              i === idx ? { ...r, obtainedMarks: e.target.value } : r,
-                            ),
-                          }))
-                        }
+                        onChange={(e) => editMark(idx, { obtainedMarks: e.target.value })}
                         className="w-24 border border-slate-200 rounded px-2 py-1 font-mono"
                       />
                     </td>
@@ -1118,27 +1161,14 @@ export const ExaminationsModule: React.FC = () => {
                         type="checkbox"
                         checked={st.isAbsent}
                         disabled={!can('exams.marks')}
-                        onChange={(e) =>
-                          setMarksSheet((prev: any) => ({
-                            ...prev,
-                            students: prev.students.map((r: any, i: number) =>
-                              i === idx ? { ...r, isAbsent: e.target.checked } : r,
-                            ),
-                          }))
-                        }
+                        onChange={(e) => editMark(idx, { isAbsent: e.target.checked })}
                       />
                     </td>
                     <td className="py-2.5 px-4">
                       <input
                         value={st.remarks}
-                        onChange={(e) =>
-                          setMarksSheet((prev: any) => ({
-                            ...prev,
-                            students: prev.students.map((r: any, i: number) =>
-                              i === idx ? { ...r, remarks: e.target.value } : r,
-                            ),
-                          }))
-                        }
+                        disabled={!can('exams.marks')}
+                        onChange={(e) => editMark(idx, { remarks: e.target.value })}
                         className="border border-slate-200 rounded px-2 py-1 w-full max-w-[200px]"
                       />
                     </td>
@@ -1148,7 +1178,9 @@ export const ExaminationsModule: React.FC = () => {
             </table>
           ) : (
             <div className="p-8 text-center text-xs text-slate-500">
-              Schedule a subject paper for this exam to begin marks entry.
+              {activePaperId
+                ? 'Loading marks sheet...'
+                : 'Schedule a subject paper for this exam to begin marks entry.'}
             </div>
           )}
         </div>
@@ -1175,7 +1207,7 @@ export const ExaminationsModule: React.FC = () => {
               <option value="final">Annual Final</option>
             </select>
             <select
-              value={examForm.gradingScaleId}
+              value={examForm.gradingScaleId || defaultScaleId}
               onChange={(e) => setExamForm({ ...examForm, gradingScaleId: e.target.value })}
               className="w-full border border-slate-200 rounded px-3 py-2"
             >
@@ -1200,9 +1232,9 @@ export const ExaminationsModule: React.FC = () => {
               className="border border-slate-200 rounded px-3 py-2"
             />
           </div>
-          <div className="flex justify-end">
-            <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer">
-              Create Exam
+          <div className="flex items-center justify-end gap-3">
+            <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer disabled:opacity-50">
+              {saving ? 'Saving...' : 'Create Exam'}
             </button>
           </div>
         </form>
@@ -1236,6 +1268,8 @@ export const ExaminationsModule: React.FC = () => {
           <div className="grid grid-cols-2 gap-2">
             <input
               type="number"
+              min="1"
+              required
               placeholder="Max Marks"
               value={paperForm.totalMarks}
               onChange={(e) => setPaperForm({ ...paperForm, totalMarks: e.target.value })}
@@ -1243,15 +1277,19 @@ export const ExaminationsModule: React.FC = () => {
             />
             <input
               type="number"
+              min="1"
+              max={paperForm.totalMarks}
+              required
               placeholder="Passing Marks"
               value={paperForm.passingMarks}
               onChange={(e) => setPaperForm({ ...paperForm, passingMarks: e.target.value })}
               className="border border-slate-200 rounded px-3 py-2"
             />
           </div>
-          <div className="flex justify-end">
-            <button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer">
-              Add Paper
+          <div className="flex items-center justify-end gap-3">
+            {paperBlocked && <span className="text-amber-700">{paperBlocked}</span>}
+            <button type="submit" disabled={saving || !!paperBlocked} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer disabled:opacity-50">
+              {saving ? 'Saving...' : 'Add Paper'}
             </button>
           </div>
         </form>

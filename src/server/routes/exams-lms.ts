@@ -2,7 +2,8 @@ import { Router, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { eq, and, desc, asc, inArray } from 'drizzle-orm';
+import { eq, and, desc, asc, inArray, lte, notInArray } from 'drizzle-orm';
+import { todayPK } from '../../lib/today.ts';
 import { db } from '../../db/index.ts';
 import {
   examinations,
@@ -20,14 +21,38 @@ import {
   quizzes,
   quizAttempts,
   notifications,
-  type ReportCardSubjectItem,
+  teacherAssignments,
+  sections,
   type GradingScaleConfig,
   type GradingRuleItem,
 } from '../../db/schema.ts';
-import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
+import { type ErpRequest, type ErpUserContext, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
+import { checkIds, isoDate, Refused, sendError, UUID } from '../guard.ts';
+import { buildReportCards } from '../results.ts';
+import { campusSection, teacherSections } from '../scope.ts';
 
 export const examsLmsRouter = Router();
+checkIds(examsLmsRouter, 'id', 'reportCardId');
+
+/** The exam, if it belongs to the campus the user is working on. */
+async function campusExam(ctx: ErpUserContext, id: string) {
+  const [exam] = await db
+    .select()
+    .from(examinations)
+    .where(and(eq(examinations.id, id), eq(examinations.organizationId, ctx.organizationId), eq(examinations.campusId, ctx.activeCampusId)));
+  if (!exam) throw new Refused(404, 'Examination not found.');
+  return exam;
+}
+
+async function examPaper(ctx: ErpUserContext, examId: string, paperId: unknown) {
+  const exam = await campusExam(ctx, examId);
+  const [paper] = UUID.test(String(paperId))
+    ? await db.select().from(examinationSubjects).where(and(eq(examinationSubjects.id, String(paperId)), eq(examinationSubjects.examinationId, exam.id)))
+    : [];
+  if (!paper) throw new Refused(404, 'Exam paper not found.');
+  return { exam, paper };
+}
 
 // ============================================================================
 // EXAMINATIONS, MARKS ENTRY & REPORT CARD PUBLICATION
@@ -138,6 +163,7 @@ async function computeStudentAttendanceSummaries(params: {
         eq(studentAttendance.campusId, campusId),
         eq(studentAttendance.academicYearId, academicYearId),
         inArray(studentAttendance.studentId, studentIds),
+        lte(studentAttendance.attendanceDate, todayPK()),
       ),
     );
 
@@ -350,22 +376,27 @@ examsLmsRouter.post(
     try {
       const ctx = req.ctx!;
       const b = req.body;
-      if (!b.name || !b.startDate || !b.endDate) {
-        res.status(400).json({ error: 'Exam name, start date, and end date are required.' });
+      const startDate = isoDate(b.startDate);
+      const endDate = isoDate(b.endDate);
+      if (!String(b.name || '').trim() || !startDate || !endDate || endDate < startDate) {
+        res.status(400).json({ error: 'Exam name, a start date, and an end date that is not before it are required.' });
         return;
       }
+      const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
+      const scales = org?.gradingScales ?? [];
+      const scale = scales.find((g) => g.id === b.gradingScaleId) ?? scales.find((g) => g.isDefault) ?? scales[0];
       const [created] = await db
         .insert(examinations)
         .values({
           organizationId: ctx.organizationId,
           campusId: ctx.activeCampusId,
           academicYearId: ctx.activeAcademicYearId,
-          gradingScaleId: b.gradingScaleId || 'scale-bise',
+          gradingScaleId: scale?.id ?? 'scale-bise',
           name: String(b.name).trim(),
           examType: String(b.examType || 'term'),
-          startDate: String(b.startDate),
-          endDate: String(b.endDate),
-          status: String(b.status || 'marks_entry'),
+          startDate,
+          endDate,
+          status: b.status === 'draft' || b.status === 'scheduled' ? b.status : 'marks_entry',
         })
         .returning();
 
@@ -430,35 +461,35 @@ examsLmsRouter.patch(
   },
 );
 
-examsLmsRouter.post(
-  '/exams/:id/subjects',
-  requirePermission('exams.manage'),
-  async (req: ErpRequest, res) => {
-    try {
-      const ctx = req.ctx!;
-      const b = req.body;
-      const [created] = await db
-        .insert(examinationSubjects)
-        .values({
-          organizationId: ctx.organizationId,
-          examinationId: req.params.id,
-          classId: String(b.classId),
-          subjectId: String(b.subjectId),
-          totalMarks: Number(b.totalMarks || 100).toFixed(2),
-          passingMarks: Number(b.passingMarks || 33).toFixed(2),
-          examDate: b.examDate || null,
-          startTime: b.startTime || null,
-          endTime: b.endTime || null,
-          roomName: b.roomName || null,
-        })
-        .returning();
-      res.status(201).json({ examinationSubject: created });
-    } catch (err) {
-      console.error('Add exam subject error:', err);
-      res.status(500).json({ error: 'Subject is already scheduled for this class in this exam.' });
-    }
-  },
-);
+examsLmsRouter.post('/exams/:id/subjects', requirePermission('exams.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const b = req.body ?? {};
+    const exam = await campusExam(ctx, String(req.params.id));
+    if (!b.classId || !b.subjectId) throw new Refused(400, 'Class and subject are required.');
+    const total = Number(b.totalMarks ?? 100);
+    const passing = Number(b.passingMarks ?? 33);
+    if (!(passing > 0 && passing <= total && total < 10_000)) throw new Refused(400, 'Passing marks must be above 0 and not more than the total marks.');
+    const [created] = await db
+      .insert(examinationSubjects)
+      .values({
+        organizationId: ctx.organizationId,
+        examinationId: exam.id,
+        classId: String(b.classId),
+        subjectId: String(b.subjectId),
+        totalMarks: total.toFixed(2),
+        passingMarks: passing.toFixed(2),
+        examDate: isoDate(b.examDate),
+        startTime: b.startTime || null,
+        endTime: b.endTime || null,
+        roomName: b.roomName || null,
+      })
+      .returning();
+    res.status(201).json({ examinationSubject: created });
+  } catch (err) {
+    sendError(res, err, 'Add exam subject error', 'Unable to add the paper.', 'Subject is already scheduled for this class in this exam.');
+  }
+});
 
 examsLmsRouter.get(
   '/exams/:id/marks',
@@ -466,23 +497,7 @@ examsLmsRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const examSubjectId = String(req.query.examinationSubjectId || '');
-      const [examSub] = await db
-        .select()
-        .from(examinationSubjects)
-        .where(
-          and(
-            eq(examinationSubjects.id, examSubjectId),
-            eq(examinationSubjects.examinationId, req.params.id),
-            eq(examinationSubjects.organizationId, ctx.organizationId),
-          ),
-        )
-        .limit(1);
-
-      if (!examSub) {
-        res.status(404).json({ error: 'Scheduled exam paper not found.' });
-        return;
-      }
+      const { exam, paper: examSub } = await examPaper(ctx, String(req.params.id), req.query.examinationSubjectId);
 
       const enrs = await db
         .select({
@@ -495,25 +510,28 @@ examsLmsRouter.get(
           and(
             eq(studentEnrollments.organizationId, ctx.organizationId),
             eq(studentEnrollments.campusId, ctx.activeCampusId),
-            eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
+            eq(studentEnrollments.academicYearId, exam.academicYearId),
             eq(studentEnrollments.classId, examSub.classId),
-            eq(studentEnrollments.isCurrent, true),
+            notInArray(studentEnrollments.status, ['transferred', 'withdrawn']),
           ),
         )
-        .orderBy(asc(studentEnrollments.rollNumber));
+        .orderBy(asc(studentEnrollments.sectionId), asc(studentEnrollments.rollNumber));
 
       const marks = await db
         .select()
         .from(studentMarks)
         .where(eq(studentMarks.examinationSubjectId, examSub.id));
+      // The sheet is saved as a whole, so a teacher gets only the sections they may enter marks for.
+      const own = await teacherSections(ctx);
 
       const marksMap = Object.fromEntries(marks.map((m) => [m.studentId, m]));
 
       res.json({
         examSubject: examSub,
-        students: enrs.map((e) => ({
+        students: enrs.filter((e) => !own || own.has(e.enrollment.sectionId)).map((e) => ({
           studentId: e.student.id,
           enrollmentId: e.enrollment.id,
+          sectionId: e.enrollment.sectionId,
           rollNumber: e.enrollment.rollNumber,
           admissionNumber: e.student.admissionNumber,
           fullName: `${e.student.firstName} ${e.student.lastName}`,
@@ -525,8 +543,7 @@ examsLmsRouter.get(
         })),
       });
     } catch (err) {
-      console.error('Fetch exam marks error:', err);
-      res.status(500).json({ error: 'Unable to fetch marks sheet.' });
+      sendError(res, err, 'Fetch exam marks error', 'Unable to fetch marks sheet.');
     }
   },
 );
@@ -537,58 +554,51 @@ examsLmsRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const { examinationSubjectId, entries } = req.body;
-      const [examSub] = await db
+      const { exam, paper } = await examPaper(ctx, String(req.params.id), req.body?.examinationSubjectId);
+      const entries: any[] = Array.isArray(req.body?.entries) ? req.body.entries : [];
+      if (!entries.length) throw new Refused(400, 'There are no marks to save.');
+
+      const ids = [...new Set(entries.map((e) => String(e?.studentId)))];
+      const enrolled = await db
         .select()
-        .from(examinationSubjects)
+        .from(studentEnrollments)
         .where(
           and(
-            eq(examinationSubjects.id, examinationSubjectId),
-            eq(examinationSubjects.examinationId, req.params.id),
-            eq(examinationSubjects.organizationId, ctx.organizationId),
+            eq(studentEnrollments.campusId, ctx.activeCampusId),
+            eq(studentEnrollments.academicYearId, exam.academicYearId),
+            eq(studentEnrollments.classId, paper.classId),
+            inArray(studentEnrollments.studentId, ids),
           ),
-        )
-        .limit(1);
+        );
+      if (enrolled.length !== ids.length) throw new Refused(400, 'Some students are not in the class of this paper. Reload the marks sheet.');
+      const own = await teacherSections(ctx);
+      if (own && enrolled.some((e) => !own.has(e.sectionId))) throw new Refused(403, 'You can only enter marks for your own sections.');
+      const enrolmentOf = new Map(enrolled.map((e) => [e.studentId, e.id]));
 
-      if (!examSub) {
-        res.status(404).json({ error: 'Exam paper not found.' });
-        return;
-      }
+      const maxAllowed = Number(paper.totalMarks);
+      const rows = entries.map((row) => {
+        const isAbsent = Boolean(row.isAbsent);
+        const blank = row.obtainedMarks === '' || row.obtainedMarks === null || row.obtainedMarks === undefined;
+        const score = isAbsent || blank ? null : Number(row.obtainedMarks);
+        if (score !== null && !(score >= 0 && score <= maxAllowed)) throw new Refused(400, `Marks must be between 0 and ${maxAllowed}.`);
+        return { studentId: String(row.studentId), obtainedMarks: score === null ? null : score.toFixed(2), isAbsent, remarks: row.remarks ? String(row.remarks).slice(0, 600) : null };
+      });
 
-      const maxAllowed = Number(examSub.totalMarks);
       await db.transaction(async (tx) => {
-        for (const row of entries || []) {
-          const isAbsent = Boolean(row.isAbsent);
-          const rawScore = row.obtainedMarks === '' || row.obtainedMarks === null ? null : Number(row.obtainedMarks);
-          if (!isAbsent && rawScore !== null && (Number.isNaN(rawScore) || rawScore < 0 || rawScore > maxAllowed)) {
-            throw new Error(`INVALID_MARKS:${maxAllowed}`);
-          }
+        for (const { studentId, ...mark } of rows) {
+          const set = { ...mark, status: 'submitted', enteredBy: ctx.profileId, updatedAt: new Date() };
           await tx
             .insert(studentMarks)
             .values({
               organizationId: ctx.organizationId,
               campusId: ctx.activeCampusId,
-              examinationId: req.params.id,
-              examinationSubjectId,
-              enrollmentId: row.enrollmentId,
-              studentId: row.studentId,
-              obtainedMarks: isAbsent || rawScore === null ? null : rawScore.toFixed(2),
-              isAbsent,
-              status: 'submitted',
-              remarks: row.remarks || null,
-              enteredBy: ctx.profileId,
+              examinationId: exam.id,
+              examinationSubjectId: paper.id,
+              enrollmentId: enrolmentOf.get(studentId)!,
+              studentId,
+              ...set,
             })
-            .onConflictDoUpdate({
-              target: [studentMarks.examinationSubjectId, studentMarks.studentId],
-              set: {
-                obtainedMarks: isAbsent || rawScore === null ? null : rawScore.toFixed(2),
-                isAbsent,
-                status: 'submitted',
-                remarks: row.remarks || null,
-                enteredBy: ctx.profileId,
-                updatedAt: new Date(),
-              },
-            });
+            .onConflictDoUpdate({ target: [studentMarks.examinationSubjectId, studentMarks.studentId], set });
         }
       });
 
@@ -600,18 +610,13 @@ examsLmsRouter.post(
         action: 'SAVE_EXAM_MARKS',
         module: 'examinations',
         tableName: 'student_marks',
-        recordId: req.params.id,
-        newValues: { examinationSubjectId, count: (entries || []).length },
+        recordId: exam.id,
+        newValues: { examinationSubjectId: paper.id, count: rows.length },
       });
 
       res.json({ ok: true });
-    } catch (err: any) {
-      if (String(err?.message || '').startsWith('INVALID_MARKS:')) {
-        res.status(400).json({ error: `Marks must be between 0 and ${err.message.split(':')[1]}.` });
-        return;
-      }
-      console.error('Save exam marks error:', err);
-      res.status(500).json({ error: 'Unable to save examination marks.' });
+    } catch (err) {
+      sendError(res, err, 'Save exam marks error', 'Unable to save examination marks.');
     }
   },
 );
@@ -632,214 +637,49 @@ examsLmsRouter.post(
           .from(examinations)
           .where(
             and(
-              eq(examinations.id, req.params.id),
+              eq(examinations.id, String(req.params.id)),
               eq(examinations.organizationId, ctx.organizationId),
               eq(examinations.campusId, ctx.activeCampusId),
             ),
           )
-          .limit(1);
-        if (!exam) throw new Error('NOT_FOUND');
-
-        const [org] = await tx
-          .select()
-          .from(organizations)
-          .where(eq(organizations.id, ctx.organizationId))
-          .limit(1);
-
-        const activeScaleId = requestedScaleId || exam.gradingScaleId;
-        const scale =
-          org?.gradingScales.find((g) => g.id === activeScaleId) ||
-          org?.gradingScales.find((g) => g.isDefault) ||
-          org?.gradingScales[0];
+          .for('update');
+        if (!exam) throw new Refused(404, 'Examination not found.');
 
         if (requestedScaleId && requestedScaleId !== exam.gradingScaleId) {
-          await tx
-            .update(examinations)
-            .set({ gradingScaleId: requestedScaleId })
-            .where(eq(examinations.id, exam.id));
+          await tx.update(examinations).set({ gradingScaleId: requestedScaleId }).where(eq(examinations.id, exam.id));
+          exam.gradingScaleId = requestedScaleId;
         }
 
-        const resolveGradeRule = (pct: number): { grade: string; remarks: string } => {
-          if (!scale || !scale.rules.length) {
-            const g = pct >= 80 ? 'A' : pct >= 60 ? 'B' : pct >= 40 ? 'C' : 'F';
-            return { grade: g, remarks: g === 'F' ? 'Needs academic support.' : 'Good academic progress.' };
-          }
-          const ordered = [...scale.rules].sort((a, b) => b.minPercentage - a.minPercentage);
-          const hit =
-            ordered.find((r) => pct >= r.minPercentage && pct <= r.maxPercentage) ||
-            ordered.find((r) => pct >= r.minPercentage) ||
-            ordered[ordered.length - 1];
-          return { grade: hit.grade, remarks: hit.remarks || hit.grade };
-        };
+        const papers = await tx.select({ classId: examinationSubjects.classId }).from(examinationSubjects).where(eq(examinationSubjects.examinationId, exam.id));
+        const classIds = [...new Set(papers.map((p) => p.classId))].filter((id) => !targetClassId || id === targetClassId);
+        if (!classIds.length) throw new Refused(409, 'Add the exam papers before publishing results.');
 
-        const examSubs = await tx
-          .select()
-          .from(examinationSubjects)
-          .where(eq(examinationSubjects.examinationId, exam.id));
-
-        const allSubs = await tx
-          .select()
-          .from(subjects)
-          .where(eq(subjects.organizationId, ctx.organizationId));
-        const subMap = Object.fromEntries(allSubs.map((s) => [s.id, s]));
-
-        const marks = await tx
-          .select()
-          .from(studentMarks)
-          .where(eq(studentMarks.examinationId, exam.id));
-
-        const existingReports = await tx
-          .select()
+        const before = await tx
+          .selectDistinct({ classId: studentEnrollments.classId })
           .from(reportCards)
+          .innerJoin(studentEnrollments, eq(studentEnrollments.id, reportCards.enrollmentId))
           .where(eq(reportCards.examinationId, exam.id));
-        const existingReportByStudent = Object.fromEntries(existingReports.map((r) => [r.studentId, r]));
-
-        const allClassIds = Array.from(new Set(examSubs.map((s) => s.classId)));
-        const classIds = targetClassId ? allClassIds.filter((id) => id === targetClassId) : allClassIds;
-        let generated = 0;
-
-        for (const clsId of classIds) {
-          const clsExamSubs = examSubs.filter((s) => s.classId === clsId);
-          const enrs = await tx
-            .select()
-            .from(studentEnrollments)
-            .where(
-              and(
-                eq(studentEnrollments.organizationId, ctx.organizationId),
-                eq(studentEnrollments.campusId, ctx.activeCampusId),
-                eq(studentEnrollments.academicYearId, exam.academicYearId),
-                eq(studentEnrollments.classId, clsId),
-                eq(studentEnrollments.isCurrent, true),
-              ),
-            );
-
-          const stuAggs = enrs.map((enr) => {
-            let totalM = 0;
-            let obtM = 0;
-            const breakdown: ReportCardSubjectItem[] = [];
-            for (const es of clsExamSubs) {
-              const m = marks.find((mk) => mk.examinationSubjectId === es.id && mk.studentId === enr.studentId);
-              const sub = subMap[es.subjectId];
-              const max = Number(es.totalMarks);
-              const pass = Number(es.passingMarks);
-              const score = m && !m.isAbsent && m.obtainedMarks !== null ? Number(m.obtainedMarks) : 0;
-              const isAbsent = Boolean(m?.isAbsent);
-              totalM += max;
-              obtM += score;
-              const pct = max > 0 ? (score / max) * 100 : 0;
-              breakdown.push({
-                subjectId: es.subjectId,
-                subjectName: sub?.name || 'Subject',
-                subjectCode: sub?.code || 'SUB',
-                totalMarks: max,
-                passingMarks: pass,
-                obtainedMarks: isAbsent ? null : score,
-                isAbsent,
-                grade: isAbsent ? 'AB' : resolveGradeRule(pct).grade,
-                passed: !isAbsent && score >= pass,
-              });
-            }
-            const overallPct = totalM > 0 ? Number(((obtM / totalM) * 100).toFixed(2)) : 0;
-            const overallRule = resolveGradeRule(overallPct);
-            return {
-              enr,
-              totalM,
-              obtM,
-              overallPct,
-              grade: overallRule.grade,
-              scaleRemark: overallRule.remarks,
-              isPassed: breakdown.length > 0 && breakdown.every((b) => b.passed),
-              breakdown,
-            };
-          });
-
-          // Rank within class
-          stuAggs.sort((a, b) => b.obtM - a.obtM);
-          let classRank = 0;
-          let prevScore = -1;
-          for (let i = 0; i < stuAggs.length; i++) {
-            const agg = stuAggs[i];
-            if (agg.obtM !== prevScore) {
-              classRank = i + 1;
-              prevScore = agg.obtM;
-            }
-            const secPeers = stuAggs.filter((x) => x.enr.sectionId === agg.enr.sectionId);
-            const secRank = secPeers.findIndex((x) => x.enr.studentId === agg.enr.studentId) + 1;
-            const prevReport = existingReportByStudent[agg.enr.studentId];
-
-            const defaultTeacherRemark =
-              agg.overallPct >= 80
-                ? `${agg.scaleRemark} — consistent performance across core subjects.`
-                : agg.isPassed
-                  ? `${agg.scaleRemark} — steady progress; encourage regular practice.`
-                  : 'Needs extra academic support in weak subjects.';
-            const defaultPrincipalRemark = agg.isPassed ? 'Promising term result.' : 'Parent-teacher conference recommended.';
-
-            const nextTeacherRemarks =
-              preserveExistingRemarks && prevReport?.teacherRemarks ? prevReport.teacherRemarks : defaultTeacherRemark;
-            const nextPrincipalRemarks =
-              preserveExistingRemarks && prevReport?.principalRemarks ? prevReport.principalRemarks : defaultPrincipalRemark;
-
-            await tx
-              .insert(reportCards)
-              .values({
-                organizationId: ctx.organizationId,
-                campusId: ctx.activeCampusId,
-                examinationId: exam.id,
-                enrollmentId: agg.enr.id,
-                studentId: agg.enr.studentId,
-                totalMarks: agg.totalM.toFixed(2),
-                obtainedMarks: agg.obtM.toFixed(2),
-                percentage: agg.overallPct.toFixed(2),
-                grade: agg.grade,
-                isPassed: agg.isPassed,
-                classPosition: classRank,
-                sectionPosition: secRank,
-                teacherRemarks: nextTeacherRemarks,
-                principalRemarks: nextPrincipalRemarks,
-                subjectBreakdown: agg.breakdown,
-              })
-              .onConflictDoUpdate({
-                target: [reportCards.examinationId, reportCards.studentId],
-                set: {
-                  totalMarks: agg.totalM.toFixed(2),
-                  obtainedMarks: agg.obtM.toFixed(2),
-                  percentage: agg.overallPct.toFixed(2),
-                  grade: agg.grade,
-                  isPassed: agg.isPassed,
-                  classPosition: classRank,
-                  sectionPosition: secRank,
-                  teacherRemarks: nextTeacherRemarks,
-                  principalRemarks: nextPrincipalRemarks,
-                  subjectBreakdown: agg.breakdown,
-                  publishedAt: new Date(),
-                },
-              });
-            generated++;
-          }
-        }
-
-        await tx
-          .update(studentMarks)
-          .set({ status: 'published' })
-          .where(eq(studentMarks.examinationId, exam.id));
+        const generated = await buildReportCards(tx, exam, classIds, preserveExistingRemarks);
+        if (!generated) throw new Refused(409, 'There are no students in these classes to publish results for.');
 
         await tx
           .update(examinations)
           .set({ status: 'published', publishedAt: new Date(), publishedBy: ctx.profileId })
           .where(eq(examinations.id, exam.id));
 
-        await tx.insert(notifications).values({
-          organizationId: ctx.organizationId,
-          campusId: ctx.activeCampusId,
-          recipientLabel: 'All Exam Parents & Students',
-          channel: 'in_app',
-          deliveryStatus: 'delivered',
-          eventCode: 'EXAM_PUBLISHED',
-          title: `${exam.name} Results Published`,
-          message: `${generated} report cards with class and section positions are now published.`,
-        });
-
+        // Publishing again after a fix is not news.
+        if (classIds.some((id) => !before.some((b) => b.classId === id))) {
+          await tx.insert(notifications).values({
+            organizationId: ctx.organizationId,
+            campusId: ctx.activeCampusId,
+            recipientLabel: 'All Exam Parents & Students',
+            channel: 'in_app',
+            deliveryStatus: 'delivered',
+            eventCode: 'EXAM_PUBLISHED',
+            title: `${exam.name} Results Published`,
+            message: `${exam.name} report cards with class and section positions are now available.`,
+          });
+        }
         return generated;
       });
 
@@ -851,18 +691,13 @@ examsLmsRouter.post(
         action: 'PUBLISH_EXAM_RESULTS',
         module: 'examinations',
         tableName: 'examinations',
-        recordId: req.params.id,
+        recordId: String(req.params.id),
         newValues: { reportCardsGenerated: count, gradingScaleId: requestedScaleId || undefined },
       });
 
       res.json({ ok: true, reportCardsGenerated: count });
-    } catch (err: any) {
-      if (err?.message === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Examination not found.' });
-        return;
-      }
-      console.error('Publish exam error:', err);
-      res.status(500).json({ error: 'Unable to publish examination results.' });
+    } catch (err) {
+      sendError(res, err, 'Publish exam error', 'Unable to publish examination results.');
     }
   },
 );
@@ -949,121 +784,71 @@ examsLmsRouter.get(
   },
 );
 
+/** Only the remark fields that were sent, and only those this user may write. */
+function remarkChanges(ctx: ErpUserContext, body: any): { teacherRemarks?: string; principalRemarks?: string } {
+  const set: { teacherRemarks?: string; principalRemarks?: string } = {};
+  for (const [field, permission] of [['teacherRemarks', 'exams.marks'], ['principalRemarks', 'exams.publish']] as const) {
+    if (typeof body?.[field] !== 'string') continue;
+    if (!hasPermission(ctx.permissions, permission)) throw new Refused(403, `Forbidden: Missing permission (${permission})`);
+    set[field] = body[field].trim().slice(0, 600);
+  }
+  return set;
+}
+
+async function saveRemarks(ctx: ErpUserContext, examId: string, entries: any[]) {
+  const changes = entries.map((e) => ({ id: String(e?.reportCardId || ''), set: remarkChanges(ctx, e) })).filter((c) => Object.keys(c.set).length);
+  if (!changes.length) throw new Refused(400, 'No remarks were changed.');
+  if (!changes.every((c) => UUID.test(c.id))) throw new Refused(404, 'Report card not found.');
+  const cards = await db
+    .select({ card: reportCards, sectionId: studentEnrollments.sectionId })
+    .from(reportCards)
+    .innerJoin(studentEnrollments, eq(studentEnrollments.id, reportCards.enrollmentId))
+    .where(
+      and(
+        inArray(reportCards.id, changes.map((c) => c.id)),
+        eq(reportCards.examinationId, examId),
+        eq(reportCards.organizationId, ctx.organizationId),
+        eq(reportCards.campusId, ctx.activeCampusId),
+      ),
+    );
+  if (cards.length !== new Set(changes.map((c) => c.id)).size) throw new Refused(404, 'Report card not found.');
+  const own = await teacherSections(ctx);
+  if (own && cards.some((c) => !own.has(c.sectionId))) throw new Refused(403, 'You can only write remarks for your own sections.');
+  const updated = await db.transaction(async (tx) => {
+    const rows: (typeof reportCards.$inferSelect)[] = [];
+    for (const c of changes) rows.push(...(await tx.update(reportCards).set(c.set).where(eq(reportCards.id, c.id)).returning()));
+    return rows;
+  });
+  await writeAuditLog({
+    organizationId: ctx.organizationId,
+    campusId: ctx.activeCampusId,
+    actorUserId: ctx.profileId,
+    actorName: ctx.fullName,
+    action: 'UPDATE_REPORT_CARD_REMARKS',
+    module: 'examinations',
+    tableName: 'report_cards',
+    recordId: changes.length === 1 ? changes[0].id : examId,
+    previousValues: { remarks: cards.map(({ card }) => ({ id: card.id, teacherRemarks: card.teacherRemarks, principalRemarks: card.principalRemarks })) },
+    newValues: { remarks: changes },
+  });
+  return updated;
+}
+
 examsLmsRouter.patch('/exams/:id/report-cards/:reportCardId', async (req: ErpRequest, res) => {
   try {
-    const ctx = req.ctx!;
-    if (!hasPermission(ctx.permissions, 'exams.marks') && !hasPermission(ctx.permissions, 'exams.publish')) {
-      res.status(403).json({ error: 'Forbidden: Missing permission to update report card remarks.' });
-      return;
-    }
-
-    const [existing] = await db
-      .select()
-      .from(reportCards)
-      .where(
-        and(
-          eq(reportCards.id, req.params.reportCardId),
-          eq(reportCards.examinationId, req.params.id),
-          eq(reportCards.organizationId, ctx.organizationId),
-          eq(reportCards.campusId, ctx.activeCampusId),
-        ),
-      )
-      .limit(1);
-
-    if (!existing) {
-      res.status(404).json({ error: 'Report card not found.' });
-      return;
-    }
-
-    const teacherRemarks =
-      typeof req.body?.teacherRemarks === 'string' ? req.body.teacherRemarks.trim().slice(0, 600) : existing.teacherRemarks;
-    const principalRemarks =
-      typeof req.body?.principalRemarks === 'string'
-        ? req.body.principalRemarks.trim().slice(0, 600)
-        : existing.principalRemarks;
-
-    const [updated] = await db
-      .update(reportCards)
-      .set({ teacherRemarks, principalRemarks })
-      .where(eq(reportCards.id, existing.id))
-      .returning();
-
-    await writeAuditLog({
-      organizationId: ctx.organizationId,
-      campusId: ctx.activeCampusId,
-      actorUserId: ctx.profileId,
-      actorName: ctx.fullName,
-      action: 'UPDATE_REPORT_CARD_REMARKS',
-      module: 'examinations',
-      tableName: 'report_cards',
-      recordId: updated.id,
-      previousValues: { teacherRemarks: existing.teacherRemarks, principalRemarks: existing.principalRemarks },
-      newValues: { teacherRemarks, principalRemarks },
-    });
-
-    res.json({ ok: true, reportCard: updated });
+    const [reportCard] = await saveRemarks(req.ctx!, String(req.params.id), [{ ...req.body, reportCardId: req.params.reportCardId }]);
+    res.json({ ok: true, reportCard });
   } catch (err) {
-    console.error('Update report card remarks error:', err);
-    res.status(500).json({ error: 'Unable to save report card remarks.' });
+    sendError(res, err, 'Update report card remarks error', 'Unable to save report card remarks.');
   }
 });
 
 examsLmsRouter.post('/exams/:id/report-cards/bulk-remarks', async (req: ErpRequest, res) => {
   try {
-    const ctx = req.ctx!;
-    if (!hasPermission(ctx.permissions, 'exams.marks') && !hasPermission(ctx.permissions, 'exams.publish')) {
-      res.status(403).json({ error: 'Forbidden: Missing permission to update report card remarks.' });
-      return;
-    }
-
-    const updates = Array.isArray(req.body?.entries) ? req.body.entries : [];
-    if (updates.length === 0) {
-      res.status(400).json({ error: 'No report card remark entries supplied.' });
-      return;
-    }
-
-    let savedCount = 0;
-    await db.transaction(async (tx) => {
-      for (const item of updates) {
-        const rcId = String(item?.reportCardId || '');
-        if (!rcId) continue;
-        const teacherRemarks = typeof item?.teacherRemarks === 'string' ? item.teacherRemarks.trim().slice(0, 600) : null;
-        const principalRemarks = typeof item?.principalRemarks === 'string' ? item.principalRemarks.trim().slice(0, 600) : null;
-        const [updated] = await tx
-          .update(reportCards)
-          .set({
-            ...(teacherRemarks !== null ? { teacherRemarks } : {}),
-            ...(principalRemarks !== null ? { principalRemarks } : {}),
-          })
-          .where(
-            and(
-              eq(reportCards.id, rcId),
-              eq(reportCards.examinationId, req.params.id),
-              eq(reportCards.organizationId, ctx.organizationId),
-              eq(reportCards.campusId, ctx.activeCampusId),
-            ),
-          )
-          .returning({ id: reportCards.id });
-        if (updated) savedCount++;
-      }
-    });
-
-    await writeAuditLog({
-      organizationId: ctx.organizationId,
-      campusId: ctx.activeCampusId,
-      actorUserId: ctx.profileId,
-      actorName: ctx.fullName,
-      action: 'BULK_UPDATE_REPORT_CARD_REMARKS',
-      module: 'examinations',
-      tableName: 'report_cards',
-      recordId: req.params.id,
-      newValues: { savedCount },
-    });
-
-    res.json({ ok: true, savedCount });
+    const updated = await saveRemarks(req.ctx!, String(req.params.id), Array.isArray(req.body?.entries) ? req.body.entries : []);
+    res.json({ ok: true, savedCount: updated.length });
   } catch (err) {
-    console.error('Bulk report card remarks error:', err);
-    res.status(500).json({ error: 'Unable to save bulk report card remarks.' });
+    sendError(res, err, 'Bulk report card remarks error', 'Unable to save bulk report card remarks.');
   }
 });
 
@@ -1077,13 +862,18 @@ examsLmsRouter.get('/lms/overview', requirePermission('lms.view'), async (req: E
     const hw = await db
       .select()
       .from(assignments)
-      .where(and(eq(assignments.organizationId, ctx.organizationId), eq(assignments.campusId, ctx.activeCampusId)))
+      .where(
+        and(
+          eq(assignments.organizationId, ctx.organizationId),
+          eq(assignments.campusId, ctx.activeCampusId),
+          eq(assignments.academicYearId, ctx.activeAcademicYearId),
+        ),
+      )
       .orderBy(desc(assignments.createdAt));
 
-    const subs = await db
-      .select()
-      .from(assignmentSubmissions)
-      .where(eq(assignmentSubmissions.organizationId, ctx.organizationId));
+    const subs = hw.length
+      ? await db.select().from(assignmentSubmissions).where(inArray(assignmentSubmissions.assignmentId, hw.map((h) => h.id)))
+      : [];
 
     const materials = await db
       .select()
@@ -1097,41 +887,73 @@ examsLmsRouter.get('/lms/overview', requirePermission('lms.view'), async (req: E
       .where(and(eq(quizzes.organizationId, ctx.organizationId), eq(quizzes.campusId, ctx.activeCampusId)))
       .orderBy(desc(quizzes.createdAt));
 
-    const attempts = await db
-      .select()
-      .from(quizAttempts)
-      .where(eq(quizAttempts.organizationId, ctx.organizationId));
+    const attempts = quizList.length
+      ? await db.select().from(quizAttempts).where(inArray(quizAttempts.quizId, quizList.map((q) => q.id)))
+      : [];
 
-    res.json({ assignments: hw, submissions: subs, materials, quizzes: quizList, quizAttempts: attempts });
+    const own = await teacherSections(ctx);
+    // Null: may set work for any section.
+    res.json({ assignments: hw, submissions: subs, materials, quizzes: quizList, quizAttempts: attempts, ownSectionIds: own && [...own] });
   } catch (err) {
     console.error('LMS overview error:', err);
     res.status(500).json({ error: 'Unable to load LMS workspace.' });
   }
 });
 
+/** The section, subject and teacher a piece of homework or a quiz belongs to. */
+async function lmsOwner(ctx: ErpUserContext, b: any) {
+  const section = await campusSection(db, ctx.organizationId, ctx.activeCampusId, b?.sectionId);
+  const subjectId = String(b?.subjectId || '');
+  if (!subjectId) throw new Refused(400, 'Choose a subject.');
+  const own = await teacherSections(ctx);
+  if (own && !own.has(section.id)) throw new Refused(403, 'You can only set work for your own sections.');
+  const title = String(b?.title || '').trim().slice(0, 200);
+  if (!title) throw new Refused(400, 'A title is required.');
+  let teacherId = own ? ctx.linkedEmployeeId : String(b?.teacherId || '') || ctx.linkedEmployeeId;
+  if (!teacherId) {
+    const [assigned] = await db
+      .select({ id: teacherAssignments.teacherId })
+      .from(teacherAssignments)
+      .where(
+        and(
+          eq(teacherAssignments.sectionId, section.id),
+          eq(teacherAssignments.subjectId, subjectId),
+          eq(teacherAssignments.academicYearId, ctx.activeAcademicYearId),
+        ),
+      )
+      .limit(1);
+    teacherId = assigned?.id ?? null;
+  }
+  if (!teacherId) throw new Refused(400, 'No teacher is assigned to this section and subject. Assign one in Academics first.');
+  return { sectionId: section.id, subjectId, teacherId, title };
+}
+
 examsLmsRouter.post('/lms/assignments', requirePermission('lms.manage'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    const b = req.body;
+    const b = req.body ?? {};
+    const owner = await lmsOwner(ctx, b);
+    const maxMarks = Number(b.maxMarks ?? 10);
+    if (!(maxMarks > 0 && maxMarks < 10_000)) throw new Refused(400, 'Total marks must be above 0.');
+    // A date without a time means the end of that day in Pakistan.
+    const plainDate = /^\d{4}-\d{2}-\d{2}$/.test(String(b.dueAt));
+    const dueAt = new Date(b.dueAt ? (plainDate ? `${b.dueAt}T23:59:59+05:00` : b.dueAt) : Date.now() + 3 * 86400000);
+    if (Number.isNaN(dueAt.getTime()) || dueAt.getTime() < Date.now()) throw new Refused(400, 'Choose a due date that has not passed.');
     const [created] = await db
       .insert(assignments)
       .values({
         organizationId: ctx.organizationId,
         campusId: ctx.activeCampusId,
         academicYearId: ctx.activeAcademicYearId,
-        sectionId: String(b.sectionId),
-        subjectId: String(b.subjectId),
-        teacherId: String(b.teacherId || ctx.linkedEmployeeId),
-        title: String(b.title).trim(),
+        ...owner,
         instructions: b.instructions || null,
-        maxMarks: Number(b.maxMarks || 10).toFixed(2),
-        dueAt: new Date(b.dueAt || Date.now() + 3 * 86400000),
+        maxMarks: maxMarks.toFixed(2),
+        dueAt,
       })
       .returning();
     res.status(201).json({ assignment: created });
   } catch (err) {
-    console.error('Create assignment error:', err);
-    res.status(500).json({ error: 'Unable to publish assignment.' });
+    sendError(res, err, 'Create assignment error', 'Unable to publish assignment.');
   }
 });
 
@@ -1146,66 +968,78 @@ function submittingStudentId(req: ErpRequest, res: Response, action: string): st
   return own;
 }
 
+async function requireInSection(ctx: ErpUserContext, studentId: string, sectionId: string, what: string): Promise<void> {
+  const [enr] = await db
+    .select({ id: studentEnrollments.id })
+    .from(studentEnrollments)
+    .where(
+      and(
+        eq(studentEnrollments.studentId, studentId),
+        eq(studentEnrollments.sectionId, sectionId),
+        eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
+        eq(studentEnrollments.isCurrent, true),
+      ),
+    )
+    .limit(1);
+  if (!enr) throw new Refused(403, `This ${what} is for another section.`);
+}
+
 examsLmsRouter.post('/lms/assignments/:id/submit', async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
     const studentId = submittingStudentId(req, res, 'submit assignment');
     if (!studentId) return;
     const [assignment] = await db
-      .select({ id: assignments.id })
+      .select()
       .from(assignments)
-      .where(and(eq(assignments.id, req.params.id), eq(assignments.organizationId, ctx.organizationId)))
+      .where(and(eq(assignments.id, String(req.params.id)), eq(assignments.organizationId, ctx.organizationId)))
       .limit(1);
-    if (!assignment) {
-      res.status(404).json({ error: 'Assignment not found.' });
-      return;
-    }
+    if (!assignment) throw new Refused(404, 'Assignment not found.');
+    await requireInSection(ctx, studentId, assignment.sectionId, 'homework');
+    const submissionText = String(req.body?.submissionText || '').trim();
+    const attachmentUrl = req.body?.attachmentUrl ? String(req.body.attachmentUrl) : null;
+    if (!submissionText && !attachmentUrl) throw new Refused(400, 'Write your answer before submitting.');
+    if (attachmentUrl && !/^https?:\/\//i.test(attachmentUrl)) throw new Refused(400, 'The attachment must be a web link.');
     const [sub] = await db
       .insert(assignmentSubmissions)
-      .values({
-        organizationId: ctx.organizationId,
-        assignmentId: req.params.id,
-        studentId,
-        submissionText: String(req.body.submissionText || ''),
-        attachmentUrl: req.body.attachmentUrl || null,
-      })
-      .onConflictDoUpdate({
-        target: [assignmentSubmissions.assignmentId, assignmentSubmissions.studentId],
-        set: {
-          submissionText: String(req.body.submissionText || ''),
-          attachmentUrl: req.body.attachmentUrl || null,
-          submittedAt: new Date(),
-        },
-      })
+      .values({ organizationId: ctx.organizationId, assignmentId: assignment.id, studentId, submissionText, attachmentUrl })
+      .onConflictDoNothing()
       .returning();
+    if (!sub) throw new Refused(409, 'You have already submitted this homework.');
     res.status(201).json({ submission: sub });
   } catch (err) {
-    console.error('Submit assignment error:', err);
-    res.status(500).json({ error: 'Unable to submit homework.' });
+    sendError(res, err, 'Submit assignment error', 'Unable to submit homework.');
   }
 });
 
 examsLmsRouter.patch('/lms/submissions/:id/grade', requirePermission('lms.manage'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
+    const [row] = await db
+      .select({ id: assignmentSubmissions.id, maxMarks: assignments.maxMarks, sectionId: assignments.sectionId })
+      .from(assignmentSubmissions)
+      .innerJoin(assignments, eq(assignments.id, assignmentSubmissions.assignmentId))
+      .where(and(eq(assignmentSubmissions.id, String(req.params.id)), eq(assignments.organizationId, ctx.organizationId), eq(assignments.campusId, ctx.activeCampusId)));
+    if (!row) throw new Refused(404, 'Submission not found.');
+    const own = await teacherSections(ctx);
+    if (own && !own.has(row.sectionId)) throw new Refused(403, 'You can only grade work of your own sections.');
+    const raw = req.body?.marksAwarded;
+    const marks = raw === '' || raw === null || raw === undefined ? NaN : Number(raw);
+    if (!(marks >= 0 && marks <= Number(row.maxMarks))) throw new Refused(400, `Marks must be between 0 and ${Number(row.maxMarks)}.`);
     const [updated] = await db
       .update(assignmentSubmissions)
-      .set({
-        marksAwarded: Number(req.body.marksAwarded || 0).toFixed(2),
-        teacherFeedback: req.body.teacherFeedback || null,
-      })
-      .where(and(eq(assignmentSubmissions.id, req.params.id), eq(assignmentSubmissions.organizationId, ctx.organizationId)))
+      .set({ marksAwarded: marks.toFixed(2), teacherFeedback: String(req.body?.teacherFeedback || '').trim() || null })
+      .where(eq(assignmentSubmissions.id, row.id))
       .returning();
     res.json({ submission: updated });
   } catch (err) {
-    console.error('Grade submission error:', err);
-    res.status(500).json({ error: 'Unable to grade submission.' });
+    sendError(res, err, 'Grade submission error', 'Unable to grade submission.');
   }
 });
 
 const MATERIALS_ROOT = path.resolve(process.cwd(), 'uploads', 'study-materials');
 const MAX_MATERIAL_BYTES = 10 * 1024 * 1024;
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 
 const ALLOWED_MATERIAL_TYPES: Record<string, { ext: string; label: string; mime: string }> = {
   '.pdf': { ext: '.pdf', label: 'PDF', mime: 'application/pdf' },
@@ -1349,11 +1183,7 @@ examsLmsRouter.get('/lms/materials/:id/download', async (req: ErpRequest, res) =
       return;
     }
 
-    const materialId = String(req.params.id || '');
-    if (!UUID_REGEX.test(materialId)) {
-      res.status(400).json({ error: 'Invalid study material reference.' });
-      return;
-    }
+    const materialId = String(req.params.id);
 
     const [material] = await db
       .select()
@@ -1398,24 +1228,31 @@ examsLmsRouter.get('/lms/materials/:id/download', async (req: ErpRequest, res) =
 examsLmsRouter.post('/lms/quizzes', requirePermission('lms.manage'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
-    const b = req.body;
+    const b = req.body ?? {};
+    const owner = await lmsOwner(ctx, b);
+    const questions = (Array.isArray(b.questions) ? b.questions.slice(0, 100) : []).map((q: any) => {
+      const options = (Array.isArray(q?.options) ? q.options : []).map((o: unknown) => String(o ?? '').trim());
+      const correctOptionIndex = Number(q?.correctOptionIndex);
+      const marks = Number(q?.marks ?? 1);
+      if (!String(q?.questionText || '').trim() || options.length < 2 || options.some((o: string) => !o)) throw new Refused(400, 'Every question needs its text and at least two filled options.');
+      if (!Number.isInteger(correctOptionIndex) || !options[correctOptionIndex]) throw new Refused(400, 'Choose the correct option for every question.');
+      if (!(marks > 0)) throw new Refused(400, 'Marks for every question must be above 0.');
+      return { id: crypto.randomUUID(), questionText: String(q.questionText).trim(), options, correctOptionIndex, marks };
+    });
+    if (!questions.length) throw new Refused(400, 'Add at least one question.');
     const [created] = await db
       .insert(quizzes)
       .values({
         organizationId: ctx.organizationId,
         campusId: ctx.activeCampusId,
-        sectionId: String(b.sectionId),
-        subjectId: String(b.subjectId),
-        teacherId: String(b.teacherId || ctx.linkedEmployeeId),
-        title: String(b.title).trim(),
-        timeLimitMinutes: Number(b.timeLimitMinutes || 20),
-        questions: Array.isArray(b.questions) ? b.questions : [],
+        ...owner,
+        timeLimitMinutes: Math.min(300, Math.max(1, Math.round(Number(b.timeLimitMinutes)) || 20)),
+        questions,
       })
       .returning();
     res.status(201).json({ quiz: created });
   } catch (err) {
-    console.error('Create quiz error:', err);
-    res.status(500).json({ error: 'Unable to create quiz.' });
+    sendError(res, err, 'Create quiz error', 'Unable to create quiz.');
   }
 });
 
@@ -1433,8 +1270,9 @@ examsLmsRouter.post('/lms/quizzes/:id/attempt', async (req: ErpRequest, res) => 
       res.status(404).json({ error: 'Quiz not found.' });
       return;
     }
+    await requireInSection(ctx, studentId, quiz.sectionId, 'quiz');
 
-    const answers: Record<string, number> = req.body.answers || {};
+    const answers: Record<string, number> = req.body?.answers || {};
     let score = 0;
     for (const q of quiz.questions) {
       if (answers[q.id] === q.correctOptionIndex) {
@@ -1451,15 +1289,12 @@ examsLmsRouter.post('/lms/quizzes/:id/attempt', async (req: ErpRequest, res) => 
         answers,
         score: score.toFixed(2),
       })
-      .onConflictDoUpdate({
-        target: [quizAttempts.quizId, quizAttempts.studentId],
-        set: { answers, score: score.toFixed(2), submittedAt: new Date() },
-      })
+      .onConflictDoNothing()
       .returning();
+    if (!attempt) throw new Refused(409, 'You have already taken this quiz.');
 
     res.status(201).json({ attempt });
   } catch (err) {
-    console.error('Quiz attempt error:', err);
-    res.status(500).json({ error: 'Unable to submit quiz attempt.' });
+    sendError(res, err, 'Quiz attempt error', 'Unable to submit quiz attempt.');
   }
 });

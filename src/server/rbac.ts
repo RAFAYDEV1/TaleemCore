@@ -261,6 +261,7 @@ export interface ErpUserContext {
   linkedGuardianId: string | null;
   linkedStudentId: string | null;
   linkedStudentIds: string[];
+  mustChangePassword?: boolean;
 }
 
 export interface ErpRequest extends AuthRequest {
@@ -337,7 +338,8 @@ export const resolveUserContext = async (
         .limit(1);
     }
 
-    const needsDemoCampuses = !profile?.activeCampusId || !profile?.campusAccessIds?.length;
+    const needsDemoCampuses =
+      (!profile?.organizationId || profile.organizationId === demoOrgId) && (!profile?.activeCampusId || !profile?.campusAccessIds?.length);
     const allDemoCampusIds: string[] = needsDemoCampuses
       ? (
           await db
@@ -358,9 +360,7 @@ export const resolveUserContext = async (
     if (!profile.firebaseUid) updates.firebaseUid = firebaseUser.uid;
     if (!profile.organizationId) updates.organizationId = demoOrgId;
     if (!profile.activeCampusId && allDemoCampusIds[0]) updates.activeCampusId = allDemoCampusIds[0];
-    if (!profile.campusAccessIds || profile.campusAccessIds.length === 0) {
-      updates.campusAccessIds = allDemoCampusIds;
-    }
+    if (needsDemoCampuses && !profile.campusAccessIds?.length) updates.campusAccessIds = allDemoCampusIds;
     if (!profile.activeDemoRole) updates.activeDemoRole = 'school_admin';
     if (
       firebaseUser.name &&
@@ -402,6 +402,12 @@ export const resolveUserContext = async (
       .from(userRoles)
       .innerJoin(roles, eq(userRoles.roleId, roles.id))
       .where(eq(userRoles.userId, profile.id));
+
+    // Only the demo school has a default role; in a real one a missing role must not mean full access.
+    if (!assignedRoles.length && !org.isDemo && !profile.isSuperAdmin) {
+      res.status(403).json({ error: 'No role is assigned to this account. Contact your school administrator.' });
+      return;
+    }
 
     let effectiveRole: SystemRoleCode =
       (assignedRoles[0]?.code as SystemRoleCode) || (profile.isSuperAdmin ? 'super_admin' : 'school_admin');
@@ -541,9 +547,18 @@ export const resolveUserContext = async (
       linkedGuardianId,
       linkedStudentId,
       linkedStudentIds,
+      mustChangePassword: profile.mustChangePassword,
     };
 
-    if (req.method === 'GET') ctxCache.set(cacheKey, { ctx: req.ctx, at: Date.now() });
+    // The bootstrap route is where a changed password is noticed, so it stays open.
+    if (profile.mustChangePassword) {
+      if (req.path !== '/session/bootstrap') {
+        res.status(403).json({ error: 'Choose your own password to continue.', code: 'PASSWORD_CHANGE_REQUIRED' });
+        return;
+      }
+    } else if (req.method === 'GET') {
+      ctxCache.set(cacheKey, { ctx: req.ctx, at: Date.now() });
+    }
     next();
   } catch (err) {
     console.error('Error resolving user context:', err);

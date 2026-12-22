@@ -20,6 +20,36 @@ import { authFetch } from '../lib/firebase';
 import { useFormState } from '../lib/useFormState';
 import { todayPK } from '../lib/today';
 
+/** Runs one save at a time, so a double click cannot send it twice, and reports failures. */
+function useSave() {
+  const { notify } = useErp();
+  const [saving, setSaving] = useState(false);
+  const save = async (work: () => Promise<void>) => {
+    setSaving(true);
+    try {
+      await work();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+  return { saving, save };
+}
+
+/** `blocked` says why the form cannot be sent yet, e.g. a new school with no sections. */
+const SaveButton: React.FC<{ saving: boolean; blocked?: string | false; children: React.ReactNode }> = ({ saving, blocked, children }) => (
+  <div className="flex items-center justify-end gap-3">
+    {blocked && <span className="text-amber-700">{blocked}</span>}
+    <button type="submit" disabled={saving || !!blocked} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded cursor-pointer disabled:opacity-50">
+      {saving ? 'Saving...' : children}
+    </button>
+  </div>
+);
+
+const blankQuestion = () => ({ questionText: '', options: ['', '', '', ''], correct: 0, marks: '1' });
+const blankPoItem = () => ({ itemName: '', quantity: '1', unitPrice: '' });
+
 // ============================================================================
 // LMS MODULE (HOMEWORK, MATERIALS, AUTO-GRADED QUIZZES)
 // ============================================================================
@@ -30,14 +60,29 @@ export const LmsModule: React.FC = () => {
   const [tab, setTab] = useState<'homework' | 'materials' | 'quizzes'>('homework');
   const [hwOpen, setHwOpen] = useState(false);
   const [matOpen, setMatOpen] = useState(false);
+  const [quizOpen, setQuizOpen] = useState(false);
+  const [gradeTarget, setGradeTarget] = useState<{ sub: any; hw: any } | null>(null);
+  const [gradeForm, setGradeForm] = useState({ marksAwarded: '', teacherFeedback: '' });
+  const { saving, save } = useSave();
 
   const campusSections = (bootstrap?.sections || []).filter((s) => s.campusId === activeCampusId);
-  const campusClasses = (bootstrap?.classes || []).filter((c) => c.campusId === activeCampusId);
+  // A teacher sets work only for their own sections.
+  const formSections = campusSections.filter((s) => !data?.ownSectionIds || data.ownSectionIds.includes(s.id));
+  const formClasses = (bootstrap?.classes || []).filter(
+    (c) => c.campusId === activeCampusId && (!data?.ownSectionIds || formSections.some((s) => s.classId === c.id)),
+  );
   const classMap = Object.fromEntries((bootstrap?.classes || []).map((c) => [c.id, c.name]));
   const subMap = Object.fromEntries((bootstrap?.subjects || []).map((s) => [s.id, s.name]));
   const secMap = Object.fromEntries(campusSections.map((s) => [s.id, `${classMap[s.classId]} ${s.name}`]));
 
-  const [hwForm, setHwForm, resetHwForm] = useFormState({ sectionId: '', subjectId: '', title: '', instructions: '', maxMarks: '15' });
+  const [hwForm, setHwForm, resetHwForm] = useFormState({ sectionId: '', subjectId: '', title: '', instructions: '', maxMarks: '10', dueAt: todayPK(3) });
+  const [quizForm, setQuizForm, resetQuizForm] = useFormState({ sectionId: '', subjectId: '', title: '', timeLimitMinutes: '20', questions: [blankQuestion()] });
+  const setQuestion = (index: number, patch: Partial<ReturnType<typeof blankQuestion>>) =>
+    setQuizForm((prev) => ({ ...prev, questions: prev.questions.map((q, i) => (i === index ? { ...q, ...patch } : q)) }));
+  const noSubjects = !bootstrap?.subjects.length;
+  const noClass = data?.ownSectionIds ? 'Ask the school office to assign you to a class first.' : 'Add a class section and a subject in Academics first.';
+  const blockedForSection = (!formSections.length || noSubjects) && noClass;
+  const blockedForClass = (!formClasses.length || noSubjects) && noClass;
   const [matForm, setMatForm] = useState({
     classId: '',
     subjectId: '',
@@ -67,14 +112,21 @@ export const LmsModule: React.FC = () => {
     load();
   }, [load, activeCampusId]);
 
-  const handleCreateHw = async (e: React.FormEvent) => {
+  // The picked section or class belongs to the campus it was picked on.
+  useEffect(() => {
+    setHwForm((prev) => ({ ...prev, sectionId: '' }));
+    setQuizForm((prev) => ({ ...prev, sectionId: '' }));
+    setMatForm((prev) => ({ ...prev, classId: '' }));
+  }, [activeCampusId]);
+
+  const handleCreateHw = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
+    return save(async () => {
       await apiFetch('/api/lms/assignments', {
         method: 'POST',
         body: JSON.stringify({
           ...hwForm,
-          sectionId: hwForm.sectionId || campusSections[0]?.id,
+          sectionId: hwForm.sectionId || formSections[0]?.id,
           subjectId: hwForm.subjectId || bootstrap?.subjects[0]?.id,
         }),
       });
@@ -82,9 +134,37 @@ export const LmsModule: React.FC = () => {
       setHwOpen(false);
       await load();
       resetHwForm();
-    } catch (err: any) {
-      notify(err.message, 'error');
-    }
+    });
+  };
+
+  const handleCreateQuiz = (e: React.FormEvent) => {
+    e.preventDefault();
+    return save(async () => {
+      const questions = quizForm.questions.map((q, n) => {
+        // Unused option boxes are dropped, so the right answer's position is counted again.
+        const kept = q.options.map((text, index) => ({ text: text.trim(), index })).filter((o) => o.text);
+        const correctOptionIndex = kept.findIndex((o) => o.index === q.correct);
+        if (kept.length < 2 || correctOptionIndex < 0) {
+          throw new Error(`Question ${n + 1} needs at least two options and a correct answer that is filled in.`);
+        }
+        return { questionText: q.questionText.trim(), options: kept.map((o) => o.text), correctOptionIndex, marks: Number(q.marks) };
+      });
+      await apiFetch('/api/lms/quizzes', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...quizForm,
+          sectionId: quizForm.sectionId || formSections[0]?.id,
+          subjectId: quizForm.subjectId || bootstrap?.subjects[0]?.id,
+          timeLimitMinutes: Number(quizForm.timeLimitMinutes),
+          questions,
+        }),
+      });
+      notify('Quiz published.');
+      setQuizOpen(false);
+      setTab('quizzes');
+      await load();
+      resetQuizForm();
+    });
   };
 
   const handlePickMaterialFile = (file: File | null | undefined) => {
@@ -138,7 +218,7 @@ export const LmsModule: React.FC = () => {
       const payload =
         matSourceMode === 'file'
           ? {
-              classId: matForm.classId || campusClasses[0]?.id,
+              classId: matForm.classId || formClasses[0]?.id,
               subjectId: matForm.subjectId || bootstrap?.subjects[0]?.id,
               title: matForm.title,
               fileName: selectedFile!.name,
@@ -146,7 +226,7 @@ export const LmsModule: React.FC = () => {
             }
           : {
               ...matForm,
-              classId: matForm.classId || campusClasses[0]?.id,
+              classId: matForm.classId || formClasses[0]?.id,
               subjectId: matForm.subjectId || bootstrap?.subjects[0]?.id,
             };
 
@@ -190,17 +270,22 @@ export const LmsModule: React.FC = () => {
     }
   };
 
-  const handleGradeSubmission = async (subId: string) => {
-    try {
-      await apiFetch(`/api/lms/submissions/${subId}/grade`, {
+  const openGrade = (sub: any, hw: any) => {
+    setGradeForm({ marksAwarded: sub.marksAwarded ?? '', teacherFeedback: sub.teacherFeedback ?? '' });
+    setGradeTarget({ sub, hw });
+  };
+
+  const handleGradeSubmission = (e: React.FormEvent) => {
+    e.preventDefault();
+    return save(async () => {
+      await apiFetch(`/api/lms/submissions/${gradeTarget!.sub.id}/grade`, {
         method: 'PATCH',
-        body: JSON.stringify({ marksAwarded: 14, teacherFeedback: 'Well done and submitted on time.' }),
+        body: JSON.stringify({ marksAwarded: Number(gradeForm.marksAwarded), teacherFeedback: gradeForm.teacherFeedback }),
       });
       notify('Submission graded.');
+      setGradeTarget(null);
       await load();
-    } catch (err: any) {
-      notify(err.message, 'error');
-    }
+    });
   };
 
   if (!data) return <div className="text-sm text-slate-500">Loading LMS workspace...</div>;
@@ -214,6 +299,7 @@ export const LmsModule: React.FC = () => {
           can('lms.manage') && (
             <div className="flex gap-2">
               <button onClick={() => setMatOpen(true)} className="px-3 py-2 bg-white border border-slate-200 text-xs font-medium rounded-md cursor-pointer">Upload Material</button>
+              <button onClick={() => setQuizOpen(true)} className="px-3 py-2 bg-white border border-slate-200 text-xs font-medium rounded-md cursor-pointer">Create Quiz</button>
               <button onClick={() => setHwOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-800 text-white text-xs font-semibold rounded-md cursor-pointer">
                 <Plus className="w-4 h-4" /> Assign Homework
               </button>
@@ -253,13 +339,16 @@ export const LmsModule: React.FC = () => {
                   {subs.map((sub: any) => (
                     <div key={sub.id} className="flex items-center justify-between py-1 border-b border-slate-50">
                       <span className="text-slate-700 truncate max-w-xs">{sub.submissionText}</span>
-                      {sub.marksAwarded ? (
-                        <span className="font-mono font-semibold text-emerald-700">{sub.marksAwarded}/{hw.maxMarks}</span>
-                      ) : can('lms.manage') ? (
-                        <button onClick={() => handleGradeSubmission(sub.id)} className="text-indigo-700 font-semibold hover:underline cursor-pointer">Grade</button>
-                      ) : (
-                        <StatusLabel status="submitted" />
-                      )}
+                      <div className="flex items-center gap-2 whitespace-nowrap">
+                        {sub.marksAwarded ? (
+                          <span className="font-mono font-semibold text-emerald-700">{sub.marksAwarded}/{hw.maxMarks}</span>
+                        ) : (
+                          <StatusLabel status="submitted" />
+                        )}
+                        {can('lms.manage') && (
+                          <button onClick={() => openGrade(sub, hw)} className="text-indigo-700 font-semibold hover:underline cursor-pointer">{sub.marksAwarded ? 'Edit' : 'Grade'}</button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -329,15 +418,82 @@ export const LmsModule: React.FC = () => {
 
       <Modal open={hwOpen} onClose={() => setHwOpen(false)} title="Publish Homework Assignment">
         <form onSubmit={handleCreateHw} className="space-y-3 text-xs">
-          <select value={hwForm.sectionId || campusSections[0]?.id} onChange={(e) => setHwForm({ ...hwForm, sectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
-            {campusSections.map((s) => <option key={s.id} value={s.id}>{classMap[s.classId]} — {s.name}</option>)}
+          <select value={hwForm.sectionId || formSections[0]?.id} onChange={(e) => setHwForm({ ...hwForm, sectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            {formSections.map((s) => <option key={s.id} value={s.id}>{classMap[s.classId]} — {s.name}</option>)}
           </select>
           <select value={hwForm.subjectId || bootstrap?.subjects[0]?.id} onChange={(e) => setHwForm({ ...hwForm, subjectId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
             {(bootstrap?.subjects || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
           <input required placeholder="Assignment Title" value={hwForm.title} onChange={(e) => setHwForm({ ...hwForm, title: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
           <textarea placeholder="Instructions" value={hwForm.instructions} onChange={(e) => setHwForm({ ...hwForm, instructions: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" rows={3} />
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Publish</button></div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-slate-600">
+              Total marks
+              <input type="number" min="1" step="0.5" required value={hwForm.maxMarks} onChange={(e) => setHwForm({ ...hwForm, maxMarks: e.target.value })} className="mt-1 w-full border border-slate-200 rounded px-3 py-2 font-mono" />
+            </label>
+            <label className="text-slate-600">
+              Due date
+              <input type="date" min={todayPK()} required value={hwForm.dueAt} onChange={(e) => setHwForm({ ...hwForm, dueAt: e.target.value })} className="mt-1 w-full border border-slate-200 rounded px-3 py-2" />
+            </label>
+          </div>
+          <SaveButton saving={saving} blocked={blockedForSection}>Publish</SaveButton>
+        </form>
+      </Modal>
+
+      <Modal open={!!gradeTarget} onClose={() => setGradeTarget(null)} title="Grade Submission">
+        {gradeTarget && (
+          <form onSubmit={handleGradeSubmission} className="space-y-3 text-xs">
+            <div className="font-semibold text-slate-900">{gradeTarget.hw.title}</div>
+            <p className="text-slate-600 whitespace-pre-wrap break-words">{gradeTarget.sub.submissionText}</p>
+            <label className="block text-slate-600">
+              Marks (out of {gradeTarget.hw.maxMarks})
+              <input type="number" min="0" max={gradeTarget.hw.maxMarks} step="any" required value={gradeForm.marksAwarded} onChange={(e) => setGradeForm({ ...gradeForm, marksAwarded: e.target.value })} className="mt-1 w-full border border-slate-200 rounded px-3 py-2 font-mono" />
+            </label>
+            <textarea placeholder="Feedback (Optional)" value={gradeForm.teacherFeedback} onChange={(e) => setGradeForm({ ...gradeForm, teacherFeedback: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" rows={3} />
+            <SaveButton saving={saving}>Save Grade</SaveButton>
+          </form>
+        )}
+      </Modal>
+
+      <Modal open={quizOpen} onClose={() => setQuizOpen(false)} title="Create Online Quiz">
+        <form onSubmit={handleCreateQuiz} className="space-y-3 text-xs">
+          <select value={quizForm.sectionId || formSections[0]?.id} onChange={(e) => setQuizForm({ ...quizForm, sectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            {formSections.map((s) => <option key={s.id} value={s.id}>{classMap[s.classId]} — {s.name}</option>)}
+          </select>
+          <select value={quizForm.subjectId || bootstrap?.subjects[0]?.id} onChange={(e) => setQuizForm({ ...quizForm, subjectId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            {(bootstrap?.subjects || []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+          <input required placeholder="Quiz Title" value={quizForm.title} onChange={(e) => setQuizForm({ ...quizForm, title: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
+          <label className="block text-slate-600">
+            Time limit (minutes)
+            <input type="number" min="1" required value={quizForm.timeLimitMinutes} onChange={(e) => setQuizForm({ ...quizForm, timeLimitMinutes: e.target.value })} className="mt-1 w-full border border-slate-200 rounded px-3 py-2 font-mono" />
+          </label>
+          {quizForm.questions.map((q, n) => (
+            <fieldset key={n} className="border border-slate-200 rounded p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-700">Question {n + 1}</span>
+                {quizForm.questions.length > 1 && (
+                  <button type="button" onClick={() => setQuizForm({ ...quizForm, questions: quizForm.questions.filter((_, i) => i !== n) })} className="text-rose-700 font-semibold hover:underline cursor-pointer">Remove</button>
+                )}
+              </div>
+              <input required placeholder="Question" value={q.questionText} onChange={(e) => setQuestion(n, { questionText: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
+              <div className="text-slate-500">Select the correct answer.</div>
+              {q.options.map((opt, o) => (
+                <div key={o} className="flex items-center gap-2">
+                  <input type="radio" name={`correct-${n}`} aria-label={`Option ${o + 1} is correct`} checked={q.correct === o} onChange={() => setQuestion(n, { correct: o })} />
+                  <input required={o < 2} placeholder={o < 2 ? `Option ${o + 1}` : `Option ${o + 1} (Optional)`} value={opt} onChange={(e) => setQuestion(n, { options: q.options.map((x, i) => (i === o ? e.target.value : x)) })} className="flex-1 border border-slate-200 rounded px-3 py-1.5" />
+                </div>
+              ))}
+              <label className="flex items-center gap-2 text-slate-600">
+                Marks
+                <input type="number" min="1" required value={q.marks} onChange={(e) => setQuestion(n, { marks: e.target.value })} className="w-20 border border-slate-200 rounded px-2 py-1 font-mono" />
+              </label>
+            </fieldset>
+          ))}
+          <button type="button" onClick={() => setQuizForm({ ...quizForm, questions: [...quizForm.questions, blankQuestion()] })} className="inline-flex items-center gap-1 text-indigo-700 font-semibold cursor-pointer">
+            <Plus className="w-3.5 h-3.5" /> Add Question
+          </button>
+          <SaveButton saving={saving} blocked={blockedForSection}>Publish Quiz</SaveButton>
         </form>
       </Modal>
 
@@ -372,11 +528,11 @@ export const LmsModule: React.FC = () => {
           </div>
 
           <select
-            value={matForm.classId || campusClasses[0]?.id}
+            value={matForm.classId || formClasses[0]?.id}
             onChange={(e) => setMatForm({ ...matForm, classId: e.target.value })}
             className="w-full border border-slate-200 rounded px-3 py-2"
           >
-            {campusClasses.map((c) => (
+            {formClasses.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>
@@ -479,15 +635,7 @@ export const LmsModule: React.FC = () => {
             </div>
           )}
 
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={uploadingMat}
-              className="px-4 py-2 bg-indigo-800 hover:bg-indigo-900 text-white font-semibold rounded cursor-pointer disabled:opacity-50"
-            >
-              {uploadingMat ? 'Uploading...' : 'Save Resource'}
-            </button>
-          </div>
+          <SaveButton saving={uploadingMat} blocked={blockedForClass}>Save Resource</SaveButton>
         </form>
       </Modal>
     </div>
@@ -500,11 +648,12 @@ export const LmsModule: React.FC = () => {
 
 export const LibraryModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify } = useErp();
-  const [data, setData] = useState<any>({ books: [], issues: [] });
+  const [data, setData] = useState<any>({ books: [], issues: [], borrowers: [] });
+  const { saving, save } = useSave();
   const [bookOpen, setBookOpen] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
   const [bookForm, setBookForm, resetBookForm] = useFormState({ title: '', author: '', category: 'Science', isbn: '', totalCopies: '5', shelfLocation: 'Rack A-1' });
-  const [issueForm, setIssueForm, resetIssueForm] = useFormState({ bookId: '', borrowerName: '', dueDate: todayPK(14) });
+  const [issueForm, setIssueForm, resetIssueForm] = useFormState({ bookId: '', borrower: '', dueDate: todayPK(14) });
 
   const load = useCallback(async () => {
     try {
@@ -519,44 +668,50 @@ export const LibraryModule: React.FC = () => {
     load();
   }, [load, activeCampusId]);
 
-  const handleAddBook = async (e: React.FormEvent) => {
+  // Books and borrowers belong to one campus.
+  useEffect(() => {
+    setIssueForm((prev) => ({ ...prev, bookId: '', borrower: '' }));
+  }, [activeCampusId]);
+
+  const borrowers: any[] = data.borrowers || [];
+  const availableBooks = data.books.filter((b: any) => b.availableCopies > 0);
+
+  const handleAddBook = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
+    return save(async () => {
       await apiFetch('/api/library/books', { method: 'POST', body: JSON.stringify(bookForm) });
       notify('Book cataloged.');
       setBookOpen(false);
       await load();
       resetBookForm();
-    } catch (err: any) {
-      notify(err.message, 'error');
-    }
+    });
   };
 
-  const handleIssueBook = async (e: React.FormEvent) => {
+  const handleIssueBook = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
+    return save(async () => {
+      const [kind, id] = issueForm.borrower.split(':');
       await apiFetch('/api/library/issue', {
         method: 'POST',
-        body: JSON.stringify({ ...issueForm, bookId: issueForm.bookId || data.books[0]?.id }),
+        body: JSON.stringify({
+          bookId: issueForm.bookId || availableBooks[0]?.id,
+          [kind === 'student' ? 'studentId' : 'employeeId']: id,
+          dueDate: issueForm.dueDate,
+        }),
       });
       notify('Book issued.');
       setIssueOpen(false);
       await load();
       resetIssueForm();
-    } catch (err: any) {
-      notify(err.message, 'error');
-    }
+    });
   };
 
-  const handleReturn = async (issueId: string) => {
-    try {
+  const handleReturn = (issueId: string) =>
+    save(async () => {
       await apiFetch(`/api/library/return/${issueId}`, { method: 'POST', body: JSON.stringify({}) });
       notify('Book returned to shelf.');
       await load();
-    } catch (err: any) {
-      notify(err.message, 'error');
-    }
-  };
+    });
 
   const bookMap = Object.fromEntries(data.books.map((b: any) => [b.id, b.title]));
 
@@ -605,7 +760,7 @@ export const LibraryModule: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <StatusLabel status={iss.status} />
                   {iss.status !== 'returned' && can('library.manage') && (
-                    <button onClick={() => handleReturn(iss.id)} className="px-2.5 py-1 bg-emerald-700 text-white rounded cursor-pointer">Return</button>
+                    <button onClick={() => handleReturn(iss.id)} disabled={saving} className="px-2.5 py-1 bg-emerald-700 text-white rounded cursor-pointer disabled:opacity-50">Return</button>
                   )}
                 </div>
               </div>
@@ -622,18 +777,25 @@ export const LibraryModule: React.FC = () => {
             <input placeholder="Category" value={bookForm.category} onChange={(e) => setBookForm({ ...bookForm, category: e.target.value })} className="border border-slate-200 rounded px-3 py-2" />
             <input type="number" min="1" placeholder="Copies" value={bookForm.totalCopies} onChange={(e) => setBookForm({ ...bookForm, totalCopies: e.target.value })} className="border border-slate-200 rounded px-3 py-2 font-mono" />
           </div>
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Add Book</button></div>
+          <SaveButton saving={saving}>Add Book</SaveButton>
         </form>
       </Modal>
 
       <Modal open={issueOpen} onClose={() => setIssueOpen(false)} title="Issue Book">
         <form onSubmit={handleIssueBook} className="space-y-3 text-xs">
-          <select value={issueForm.bookId || data.books[0]?.id} onChange={(e) => setIssueForm({ ...issueForm, bookId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
-            {data.books.map((b: any) => <option key={b.id} value={b.id}>{b.title} ({b.availableCopies} avail)</option>)}
+          <select value={issueForm.bookId || availableBooks[0]?.id} onChange={(e) => setIssueForm({ ...issueForm, bookId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            {availableBooks.map((b: any) => <option key={b.id} value={b.id}>{b.title} ({b.availableCopies} avail)</option>)}
           </select>
-          <input required placeholder="Borrower Name" value={issueForm.borrowerName} onChange={(e) => setIssueForm({ ...issueForm, borrowerName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
-          <input type="date" value={issueForm.dueDate} onChange={(e) => setIssueForm({ ...issueForm, dueDate: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Issue</button></div>
+          <select required value={issueForm.borrower} onChange={(e) => setIssueForm({ ...issueForm, borrower: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            <option value="">Select borrower</option>
+            {[{ kind: 'student', label: 'Students' }, { kind: 'employee', label: 'Staff' }].map((g) => (
+              <optgroup key={g.kind} label={g.label}>
+                {borrowers.filter((b) => b.kind === g.kind).map((b) => <option key={b.id} value={`${b.kind}:${b.id}`}>{b.name}</option>)}
+              </optgroup>
+            ))}
+          </select>
+          <input type="date" min={todayPK()} required value={issueForm.dueDate} onChange={(e) => setIssueForm({ ...issueForm, dueDate: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
+          <SaveButton saving={saving} blocked={!availableBooks.length ? 'No book has a copy available to issue.' : !borrowers.length && 'Add a student or staff member first.'}>Issue</SaveButton>
         </form>
       </Modal>
     </div>
@@ -646,8 +808,11 @@ export const LibraryModule: React.FC = () => {
 
 export const TransportModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify } = useErp();
-  const [data, setData] = useState<any>({ routes: [], allocations: [] });
+  const [data, setData] = useState<any>({ routes: [], allocations: [], students: [] });
   const [routeOpen, setRouteOpen] = useState(false);
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [assignForm, setAssignForm, resetAssignForm] = useFormState({ studentId: '', routeId: '', stopName: '' });
+  const { saving, save } = useSave();
   const [form, setForm, resetForm] = useFormState({ name: '', vehicleRegNo: '', driverName: '', driverPhone: '', monthlyFee: '5500' });
 
   const load = useCallback(async () => {
@@ -663,17 +828,38 @@ export const TransportModule: React.FC = () => {
     load();
   }, [load, activeCampusId]);
 
-  const handleAddRoute = async (e: React.FormEvent) => {
+  // Students and routes belong to one campus.
+  useEffect(() => {
+    resetAssignForm();
+  }, [activeCampusId]);
+
+  const students: any[] = data.students || [];
+  const routeMap = Object.fromEntries(data.routes.map((r: any) => [r.id, r.name]));
+  const assignRoute = data.routes.find((r: any) => r.id === assignForm.routeId) || data.routes[0];
+
+  const handleAssign = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
+    return save(async () => {
+      await apiFetch('/api/transport/assign', {
+        method: 'POST',
+        body: JSON.stringify({ ...assignForm, routeId: assignRoute?.id }),
+      });
+      notify('Student assigned to the route.');
+      setAssignOpen(false);
+      await load();
+      resetAssignForm();
+    });
+  };
+
+  const handleAddRoute = (e: React.FormEvent) => {
+    e.preventDefault();
+    return save(async () => {
       await apiFetch('/api/transport/routes', { method: 'POST', body: JSON.stringify(form) });
       notify('Transport route added.');
       setRouteOpen(false);
       await load();
       resetForm();
-    } catch (err: any) {
-      notify(err.message, 'error');
-    }
+    });
   };
 
   return (
@@ -683,9 +869,12 @@ export const TransportModule: React.FC = () => {
         subtitle="Bus routes, driver licensing, stop timings, student allocations, and GPS tracker readiness"
         actions={
           can('transport.manage') && (
-            <button onClick={() => setRouteOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-800 text-white text-xs font-semibold rounded-md cursor-pointer">
-              <Bus className="w-4 h-4" /> Add Route &amp; Vehicle
-            </button>
+            <div className="flex gap-2">
+              <button onClick={() => setAssignOpen(true)} className="px-3 py-2 bg-white border border-slate-200 text-xs font-medium rounded-md cursor-pointer">Assign Student</button>
+              <button onClick={() => setRouteOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-800 text-white text-xs font-semibold rounded-md cursor-pointer">
+                <Bus className="w-4 h-4" /> Add Route &amp; Vehicle
+              </button>
+            </div>
           )
         }
       />
@@ -720,13 +909,14 @@ export const TransportModule: React.FC = () => {
         <div className="p-4 border-b border-slate-200 font-semibold text-sm">Assigned Student Commuters ({data.allocations.length})</div>
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="border-b border-slate-200 bg-slate-50 text-slate-500"><th className="py-2.5 px-4">Student</th><th className="py-2.5 px-4">Admission #</th><th className="py-2.5 px-4">Pickup Stop</th><th className="py-2.5 px-4">Status</th></tr>
+            <tr className="border-b border-slate-200 bg-slate-50 text-slate-500"><th className="py-2.5 px-4">Student</th><th className="py-2.5 px-4">Admission #</th><th className="py-2.5 px-4">Route</th><th className="py-2.5 px-4">Pickup Stop</th><th className="py-2.5 px-4">Status</th></tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {data.allocations.map((a: any) => (
               <tr key={a.id}>
                 <td className="py-2.5 px-4 font-semibold">{a.studentName}</td>
                 <td className="py-2.5 px-4 font-mono">{a.admissionNumber}</td>
+                <td className="py-2.5 px-4">{routeMap[a.routeId] || '—'}</td>
                 <td className="py-2.5 px-4">{a.stopName}</td>
                 <td className="py-2.5 px-4"><StatusLabel status={a.isActive ? 'active' : 'inactive'} /></td>
               </tr>
@@ -743,8 +933,25 @@ export const TransportModule: React.FC = () => {
             <input required placeholder="Driver Name" value={form.driverName} onChange={(e) => setForm({ ...form, driverName: e.target.value })} className="border border-slate-200 rounded px-3 py-2" />
             <input required placeholder="Driver Phone" value={form.driverPhone} onChange={(e) => setForm({ ...form, driverPhone: e.target.value })} className="border border-slate-200 rounded px-3 py-2" />
           </div>
-          <input type="number" placeholder="Monthly Fee (PKR)" value={form.monthlyFee} onChange={(e) => setForm({ ...form, monthlyFee: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2 font-mono" />
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Save Route</button></div>
+          <input type="number" min="0" placeholder="Monthly Fee (PKR)" value={form.monthlyFee} onChange={(e) => setForm({ ...form, monthlyFee: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2 font-mono" />
+          <SaveButton saving={saving}>Save Route</SaveButton>
+        </form>
+      </Modal>
+
+      <Modal open={assignOpen} onClose={() => setAssignOpen(false)} title="Assign Student to Route">
+        <form onSubmit={handleAssign} className="space-y-3 text-xs">
+          <select required value={assignForm.studentId} onChange={(e) => setAssignForm({ ...assignForm, studentId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            <option value="">Select student</option>
+            {students.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+          </select>
+          <select value={assignRoute?.id} onChange={(e) => setAssignForm({ ...assignForm, routeId: e.target.value, stopName: '' })} className="w-full border border-slate-200 rounded px-3 py-2">
+            {data.routes.map((r: any) => <option key={r.id} value={r.id}>{r.name} ({formatPKR(r.monthlyFee)}/mo)</option>)}
+          </select>
+          <input required list="route-stops" placeholder="Pickup Stop" value={assignForm.stopName} onChange={(e) => setAssignForm({ ...assignForm, stopName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
+          <datalist id="route-stops">
+            {(assignRoute?.stops || []).map((st: any) => <option key={st.name} value={st.name} />)}
+          </datalist>
+          <SaveButton saving={saving} blocked={!data.routes.length ? 'Add a transport route first.' : !students.length && 'Add a student first.'}>Assign</SaveButton>
         </form>
       </Modal>
     </div>
@@ -757,7 +964,12 @@ export const TransportModule: React.FC = () => {
 
 export const InventoryModule: React.FC = () => {
   const { apiFetch, activeCampusId, can, notify } = useErp();
-  const [data, setData] = useState<any>({ items: [], transactions: [], purchaseOrders: [] });
+  const [data, setData] = useState<any>({ items: [], transactions: [], purchaseOrders: [], vendors: [] });
+  const [poOpen, setPoOpen] = useState(false);
+  const [poForm, setPoForm, resetPoForm] = useFormState({ title: '', vendorId: '', items: [blankPoItem()] });
+  const setPoItem = (index: number, patch: Partial<ReturnType<typeof blankPoItem>>) =>
+    setPoForm((prev) => ({ ...prev, items: prev.items.map((it, i) => (i === index ? { ...it, ...patch } : it)) }));
+  const { saving, save } = useSave();
   const [itemOpen, setItemOpen] = useState(false);
   const [txnOpen, setTxnOpen] = useState(false);
   const [itemForm, setItemForm, resetItemForm] = useFormState({ sku: '', name: '', category: 'Stationery', unit: 'pcs', currentStock: '10', minStockLevel: '5' });
@@ -776,22 +988,46 @@ export const InventoryModule: React.FC = () => {
     load();
   }, [load, activeCampusId]);
 
-  const handleAddItem = async (e: React.FormEvent) => {
+  // The picked item belongs to one campus.
+  useEffect(() => {
+    setTxnForm((prev) => ({ ...prev, itemId: '' }));
+  }, [activeCampusId]);
+
+  const vendors: any[] = data.vendors || [];
+  const vendorMap = Object.fromEntries(vendors.map((v) => [v.id, v.name]));
+
+  const handleCreatePo = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
+    return save(async () => {
+      await apiFetch('/api/inventory/purchase-orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: poForm.title,
+          vendorId: poForm.vendorId || undefined,
+          items: poForm.items.map((it) => ({ itemName: it.itemName.trim(), quantity: Number(it.quantity), unitPrice: Number(it.unitPrice) })),
+        }),
+      });
+      notify('Purchase order created.');
+      setPoOpen(false);
+      await load();
+      resetPoForm();
+    });
+  };
+
+  const handleAddItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    return save(async () => {
       await apiFetch('/api/inventory/items', { method: 'POST', body: JSON.stringify(itemForm) });
       notify('Inventory item added.');
       setItemOpen(false);
       await load();
       resetItemForm();
-    } catch (err: any) {
-      notify(err.message, 'error');
-    }
+    });
   };
 
-  const handleStockTxn = async (e: React.FormEvent) => {
+  const handleStockTxn = (e: React.FormEvent) => {
     e.preventDefault();
-    try {
+    return save(async () => {
       await apiFetch('/api/inventory/transactions', {
         method: 'POST',
         body: JSON.stringify({ ...txnForm, itemId: txnForm.itemId || data.items[0]?.id }),
@@ -800,9 +1036,7 @@ export const InventoryModule: React.FC = () => {
       setTxnOpen(false);
       await load();
       resetTxnForm();
-    } catch (err: any) {
-      notify(err.message, 'error');
-    }
+    });
   };
 
   return (
@@ -816,6 +1050,7 @@ export const InventoryModule: React.FC = () => {
               <button onClick={() => setTxnOpen(true)} className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 text-xs font-medium rounded-md cursor-pointer">
                 <ArrowDownUp className="w-3.5 h-3.5" /> Stock In / Out
               </button>
+              <button onClick={() => setPoOpen(true)} className="px-3 py-2 bg-white border border-slate-200 text-xs font-medium rounded-md cursor-pointer">New Purchase Order</button>
               <button onClick={() => setItemOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-800 text-white text-xs font-semibold rounded-md cursor-pointer">
                 <Package className="w-4 h-4" /> Add Item
               </button>
@@ -855,15 +1090,67 @@ export const InventoryModule: React.FC = () => {
         </table>
       </div>
 
+      <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
+        <div className="p-4 border-b border-slate-200 font-semibold text-sm">Purchase Orders ({data.purchaseOrders.length})</div>
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+              <th className="py-3 px-4">PO #</th><th className="py-3 px-4">Title</th><th className="py-3 px-4">Vendor</th><th className="py-3 px-4">Items</th><th className="py-3 px-4">Total</th><th className="py-3 px-4">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {data.purchaseOrders.map((po: any) => (
+              <tr key={po.id}>
+                <td className="py-3 px-4 font-mono font-semibold text-indigo-900">{po.poNumber}</td>
+                <td className="py-3 px-4 font-semibold">{po.title}</td>
+                <td className="py-3 px-4">{vendorMap[po.vendorId] || '—'}</td>
+                <td className="py-3 px-4">{(po.items || []).map((it: any) => `${it.itemName} × ${it.quantity}`).join(', ')}</td>
+                <td className="py-3 px-4 font-mono">{formatPKR(po.totalAmount)}</td>
+                <td className="py-3 px-4"><StatusLabel status={po.status} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <Modal open={poOpen} onClose={() => setPoOpen(false)} title="New Purchase Order">
+        <form onSubmit={handleCreatePo} className="space-y-3 text-xs">
+          <input required placeholder="Title" value={poForm.title} onChange={(e) => setPoForm({ ...poForm, title: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
+          <select value={poForm.vendorId} onChange={(e) => setPoForm({ ...poForm, vendorId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
+            <option value="">No vendor selected</option>
+            {vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+          </select>
+          {poForm.items.map((it, n) => (
+            <div key={n} className="flex items-center gap-2">
+              <input required placeholder="Item" value={it.itemName} onChange={(e) => setPoItem(n, { itemName: e.target.value })} className="flex-1 min-w-0 border border-slate-200 rounded px-3 py-2" />
+              <input type="number" min="1" required placeholder="Qty" value={it.quantity} onChange={(e) => setPoItem(n, { quantity: e.target.value })} className="w-20 border border-slate-200 rounded px-2 py-2 font-mono" />
+              <input type="number" min="0" step="0.01" required placeholder="Unit Price" value={it.unitPrice} onChange={(e) => setPoItem(n, { unitPrice: e.target.value })} className="w-28 border border-slate-200 rounded px-2 py-2 font-mono" />
+              {poForm.items.length > 1 && (
+                <button type="button" aria-label="Remove item" onClick={() => setPoForm({ ...poForm, items: poForm.items.filter((_, i) => i !== n) })} className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          ))}
+          <div className="flex items-center justify-between">
+            <button type="button" onClick={() => setPoForm({ ...poForm, items: [...poForm.items, blankPoItem()] })} className="inline-flex items-center gap-1 text-indigo-700 font-semibold cursor-pointer">
+              <Plus className="w-3.5 h-3.5" /> Add Item Line
+            </button>
+            <span className="font-mono font-semibold">{formatPKR(poForm.items.reduce((sum, it) => sum + Number(it.quantity) * Number(it.unitPrice), 0))}</span>
+          </div>
+          <SaveButton saving={saving}>Create Order</SaveButton>
+        </form>
+      </Modal>
+
       <Modal open={itemOpen} onClose={() => setItemOpen(false)} title="Register Inventory Item">
         <form onSubmit={handleAddItem} className="space-y-3 text-xs">
           <input required placeholder="SKU Code" value={itemForm.sku} onChange={(e) => setItemForm({ ...itemForm, sku: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2 font-mono" />
           <input required placeholder="Item Name" value={itemForm.name} onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
           <div className="grid grid-cols-2 gap-2">
-            <input type="number" placeholder="Opening Stock" value={itemForm.currentStock} onChange={(e) => setItemForm({ ...itemForm, currentStock: e.target.value })} className="border border-slate-200 rounded px-3 py-2 font-mono" />
-            <input type="number" placeholder="Min Alert Level" value={itemForm.minStockLevel} onChange={(e) => setItemForm({ ...itemForm, minStockLevel: e.target.value })} className="border border-slate-200 rounded px-3 py-2 font-mono" />
+            <input type="number" min="0" placeholder="Opening Stock" value={itemForm.currentStock} onChange={(e) => setItemForm({ ...itemForm, currentStock: e.target.value })} className="border border-slate-200 rounded px-3 py-2 font-mono" />
+            <input type="number" min="0" placeholder="Min Alert Level" value={itemForm.minStockLevel} onChange={(e) => setItemForm({ ...itemForm, minStockLevel: e.target.value })} className="border border-slate-200 rounded px-3 py-2 font-mono" />
           </div>
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Add Item</button></div>
+          <SaveButton saving={saving}>Add Item</SaveButton>
         </form>
       </Modal>
 
@@ -877,7 +1164,7 @@ export const InventoryModule: React.FC = () => {
           </select>
           <input type="number" min="1" required placeholder="Quantity" value={txnForm.quantity} onChange={(e) => setTxnForm({ ...txnForm, quantity: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2 font-mono" />
           <input placeholder="Allocated To (Optional)" value={txnForm.allocatedTo} onChange={(e) => setTxnForm({ ...txnForm, allocatedTo: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
-          <div className="flex justify-end"><button type="submit" className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded">Post Movement</button></div>
+          <SaveButton saving={saving} blocked={!data.items.length && 'Add an inventory item first.'}>Post Movement</SaveButton>
         </form>
       </Modal>
     </div>

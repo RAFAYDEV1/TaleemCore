@@ -1,5 +1,5 @@
-import { Router } from 'express';
-import { eq, and, desc, asc, inArray } from 'drizzle-orm';
+import { Router, type Response } from 'express';
+import { eq, and, desc, asc, inArray, lte, notInArray } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   academicYears,
@@ -17,17 +17,44 @@ import {
   studentGuardians,
   leaveApplications,
   correctionRequests,
-  studentMarks,
   timetableEntries,
   campuses,
   organizations,
 } from '../../db/schema.ts';
-import { type ErpRequest, requirePermission } from '../rbac.ts';
+import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
+import { ATTENDANCE_STATUSES, checkCorrection, decide, familyNotices } from '../approvals.ts';
 import { writeAuditLog } from '../audit.ts';
+import { checkIds, isoDate, Refused, sendError } from '../guard.ts';
+import { campusSection, teacherSections } from '../scope.ts';
 import { dispatchSmsNotification } from '../sms.ts';
 import { todayPK, timePK } from '../../lib/today.ts';
 
 export const academicsAttendanceTimetableRouter = Router();
+checkIds(academicsAttendanceTimetableRouter, 'id');
+
+// Teachers hold academics.manage for their syllabus; the school's structure also needs timetable.manage.
+const manageStructure = [requirePermission('academics.manage'), requirePermission('timetable.manage')];
+
+const required = (value: unknown, label: string): string => {
+  const text = String(value ?? '').trim();
+  if (!text) throw new Refused(400, `${label} is required.`);
+  return text.slice(0, 120);
+};
+
+/** The day a register is for: a real date, not in the future. */
+const registerDate = (value: unknown): string => {
+  const date = isoDate(value);
+  if (!date) throw new Refused(400, 'A valid attendance date is required.');
+  if (date > todayPK()) throw new Refused(400, 'Attendance cannot be marked for a future date.');
+  return date;
+};
+
+const checkEntries = (entries: unknown): any[] => {
+  if (!Array.isArray(entries)) throw new Refused(400, 'Attendance date and entries are required.');
+  const marked = entries.filter((e) => e?.status && e.status !== 'unmarked');
+  if (marked.some((e) => !ATTENDANCE_STATUSES.includes(e.status))) throw new Refused(400, 'Unknown attendance status.');
+  return marked;
+};
 
 // ============================================================================
 // ACADEMICS
@@ -106,42 +133,60 @@ academicsAttendanceTimetableRouter.get(
   },
 );
 
-academicsAttendanceTimetableRouter.post(
-  '/academics/years',
-  requirePermission('academics.manage'),
-  async (req: ErpRequest, res) => {
-    try {
-      const ctx = req.ctx!;
-      const { name, startDate, endDate } = req.body;
-      if (!name || !startDate || !endDate) {
-        res.status(400).json({ error: 'Year name, start date, and end date are required.' });
-        return;
-      }
-      const [created] = await db
-        .insert(academicYears)
-        .values({
-          organizationId: ctx.organizationId,
-          name: String(name),
-          startDate: String(startDate),
-          endDate: String(endDate),
-          isActive: false,
-          isArchived: false,
-        })
-        .returning();
-      res.status(201).json({ academicYear: created });
-    } catch (err) {
-      console.error('Create academic year error:', err);
-      res.status(500).json({ error: 'Unable to create academic year.' });
-    }
-  },
-);
+academicsAttendanceTimetableRouter.post('/academics/years', manageStructure, async (req: ErpRequest, res: Response) => {
+  try {
+    const ctx = req.ctx!;
+    const name = required(req.body?.name, 'Year name');
+    const startDate = isoDate(req.body?.startDate);
+    const endDate = isoDate(req.body?.endDate);
+    if (!startDate || !endDate || endDate <= startDate) throw new Refused(400, 'Choose a start date and a later end date.');
+    const [created] = await db
+      .insert(academicYears)
+      .values({ organizationId: ctx.organizationId, name, startDate, endDate, isActive: false, isArchived: false })
+      .returning();
+    res.status(201).json({ academicYear: created });
+  } catch (err) {
+    sendError(res, err, 'Create academic year error', 'Unable to create academic year.');
+  }
+});
+
+academicsAttendanceTimetableRouter.post('/academics/years/:id/activate', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const year = await db.transaction(async (tx) => {
+      const all = await tx.select().from(academicYears).where(eq(academicYears.organizationId, ctx.organizationId)).for('update');
+      const target = all.find((y) => y.id === req.params.id);
+      if (!target) throw new Refused(404, 'Academic year not found.');
+      await tx.update(academicYears).set({ isActive: false }).where(eq(academicYears.organizationId, ctx.organizationId));
+      const [active] = await tx.update(academicYears).set({ isActive: true }).where(eq(academicYears.id, target.id)).returning();
+      return active;
+    });
+    await writeAuditLog({
+      organizationId: ctx.organizationId,
+      actorUserId: ctx.profileId,
+      actorName: ctx.fullName,
+      action: 'ACTIVATE_ACADEMIC_YEAR',
+      module: 'academics',
+      tableName: 'academic_years',
+      recordId: year.id,
+      newValues: { name: year.name },
+    });
+    res.json({ academicYear: year });
+  } catch (err) {
+    sendError(res, err, 'Activate academic year error', 'Unable to activate the academic year.');
+  }
+});
 
 academicsAttendanceTimetableRouter.post(
   '/academics/years/:id/events',
-  requirePermission('academics.manage'),
-  async (req: ErpRequest, res) => {
+  manageStructure,
+  async (req: ErpRequest, res: Response) => {
     try {
       const ctx = req.ctx!;
+      const title = required(req.body?.title, 'Event title');
+      const startDate = isoDate(req.body?.startDate);
+      const endDate = isoDate(req.body?.endDate || req.body?.startDate);
+      if (!startDate || !endDate || endDate < startDate) throw new Refused(400, 'Choose valid event dates.');
       const [year] = await db
         .select()
         .from(academicYears)
@@ -153,10 +198,10 @@ academicsAttendanceTimetableRouter.post(
       }
       const ev = {
         id: `ev-${Date.now()}`,
-        title: String(req.body.title),
+        title,
         eventType: req.body.eventType || 'event',
-        startDate: String(req.body.startDate),
-        endDate: String(req.body.endDate || req.body.startDate),
+        startDate,
+        endDate,
         isHoliday: Boolean(req.body.isHoliday),
         description: req.body.description ? String(req.body.description) : undefined,
       };
@@ -167,89 +212,115 @@ academicsAttendanceTimetableRouter.post(
         .returning();
       res.status(201).json({ academicYear: updated });
     } catch (err) {
-      console.error('Add calendar event error:', err);
-      res.status(500).json({ error: 'Unable to add calendar event.' });
+      sendError(res, err, 'Add calendar event error', 'Unable to add calendar event.');
     }
   },
 );
 
-academicsAttendanceTimetableRouter.post(
-  '/academics/classes',
-  requirePermission('academics.manage'),
-  async (req: ErpRequest, res) => {
-    try {
-      const ctx = req.ctx!;
-      const { name, code, numericOrder, capacity } = req.body;
-      const [cls] = await db
-        .insert(classes)
-        .values({
-          organizationId: ctx.organizationId,
-          campusId: ctx.activeCampusId,
-          name: String(name).trim(),
-          code: code ? String(code).trim() : null,
-          numericOrder: Number(numericOrder || 10),
-          capacity: Number(capacity || 40),
-        })
-        .returning();
-      res.status(201).json({ class: cls });
-    } catch (err) {
-      console.error('Create class error:', err);
-      res.status(500).json({ error: 'Unable to create class (check for duplicate name).' });
-    }
-  },
-);
+academicsAttendanceTimetableRouter.post('/academics/classes', manageStructure, async (req: ErpRequest, res: Response) => {
+  try {
+    const ctx = req.ctx!;
+    const { code, numericOrder, capacity } = req.body ?? {};
+    const [cls] = await db
+      .insert(classes)
+      .values({
+        organizationId: ctx.organizationId,
+        campusId: ctx.activeCampusId,
+        name: required(req.body?.name, 'Class name'),
+        code: code ? String(code).trim() : null,
+        numericOrder: Number(numericOrder) || 10,
+        capacity: Number(capacity) || 40,
+      })
+      .returning();
+    res.status(201).json({ class: cls });
+  } catch (err) {
+    sendError(res, err, 'Create class error', 'Unable to create class.', 'A class with this name already exists on this campus.');
+  }
+});
 
-academicsAttendanceTimetableRouter.post(
-  '/academics/sections',
-  requirePermission('academics.manage'),
-  async (req: ErpRequest, res) => {
-    try {
-      const ctx = req.ctx!;
-      const { classId, name, capacity, classTeacherId } = req.body;
-      const [sec] = await db
-        .insert(sections)
-        .values({
-          organizationId: ctx.organizationId,
-          campusId: ctx.activeCampusId,
-          classId: String(classId),
-          name: String(name).trim(),
-          capacity: Number(capacity || 35),
-          classTeacherId: classTeacherId || null,
-        })
-        .returning();
-      res.status(201).json({ section: sec });
-    } catch (err) {
-      console.error('Create section error:', err);
-      res.status(500).json({ error: 'Unable to create section.' });
-    }
-  },
-);
+/** The id of an active teacher on this campus, or null for "no class teacher". */
+async function classTeacher(ctx: NonNullable<ErpRequest['ctx']>, id: unknown): Promise<string | null> {
+  if (!id) return null;
+  const [teacher] = await db
+    .select({ id: employees.id })
+    .from(employees)
+    .where(and(eq(employees.id, String(id)), eq(employees.campusId, ctx.activeCampusId), eq(employees.isTeacher, true), eq(employees.employmentStatus, 'active')));
+  if (!teacher) throw new Refused(400, 'Choose an active teacher of this campus.');
+  return teacher.id;
+}
 
-academicsAttendanceTimetableRouter.post(
-  '/academics/subjects',
-  requirePermission('academics.manage'),
-  async (req: ErpRequest, res) => {
-    try {
-      const ctx = req.ctx!;
-      const { name, code, subjectType, defaultMaxMarks, defaultPassingMarks } = req.body;
-      const [sub] = await db
-        .insert(subjects)
-        .values({
-          organizationId: ctx.organizationId,
-          name: String(name).trim(),
-          code: String(code).trim().toUpperCase(),
-          subjectType: String(subjectType || 'compulsory'),
-          defaultMaxMarks: Number(defaultMaxMarks || 100).toFixed(2),
-          defaultPassingMarks: Number(defaultPassingMarks || 33).toFixed(2),
-        })
-        .returning();
-      res.status(201).json({ subject: sub });
-    } catch (err) {
-      console.error('Create subject error:', err);
-      res.status(500).json({ error: 'Unable to create subject (code may already exist).' });
-    }
-  },
-);
+academicsAttendanceTimetableRouter.post('/academics/sections', manageStructure, async (req: ErpRequest, res: Response) => {
+  try {
+    const ctx = req.ctx!;
+    const { classId, capacity, classTeacherId } = req.body ?? {};
+    const name = required(req.body?.name, 'Section name');
+    const [cls] = await db
+      .select({ id: classes.id })
+      .from(classes)
+      .where(and(eq(classes.id, required(classId, 'Class')), eq(classes.campusId, ctx.activeCampusId)));
+    if (!cls) throw new Refused(400, 'Selected class does not exist on this campus.');
+    const [sec] = await db
+      .insert(sections)
+      .values({
+        organizationId: ctx.organizationId,
+        campusId: ctx.activeCampusId,
+        classId: cls.id,
+        name,
+        capacity: Number(capacity) || 35,
+        classTeacherId: await classTeacher(ctx, classTeacherId),
+      })
+      .returning();
+    res.status(201).json({ section: sec });
+  } catch (err) {
+    sendError(res, err, 'Create section error', 'Unable to create section.', 'This class already has a section with that name.');
+  }
+});
+
+academicsAttendanceTimetableRouter.patch('/academics/sections/:id', manageStructure, async (req: ErpRequest, res: Response) => {
+  try {
+    const ctx = req.ctx!;
+    const b = req.body ?? {};
+    const section = await campusSection(db, ctx.organizationId, ctx.activeCampusId, req.params.id);
+    const capacity = b.capacity === undefined ? section.capacity : Number(b.capacity);
+    if (!Number.isInteger(capacity) || capacity < 1) throw new Refused(400, 'Capacity must be a whole number above 0.');
+    const [updated] = await db
+      .update(sections)
+      .set({
+        name: b.name === undefined ? section.name : required(b.name, 'Section name'),
+        capacity,
+        classTeacherId: b.classTeacherId === undefined ? section.classTeacherId : await classTeacher(ctx, b.classTeacherId),
+      })
+      .where(eq(sections.id, section.id))
+      .returning();
+    res.json({ section: updated });
+  } catch (err) {
+    sendError(res, err, 'Update section error', 'Unable to update section.', 'This class already has a section with that name.');
+  }
+});
+
+academicsAttendanceTimetableRouter.post('/academics/subjects', manageStructure, async (req: ErpRequest, res: Response) => {
+  try {
+    const ctx = req.ctx!;
+    const { subjectType, defaultMaxMarks, defaultPassingMarks } = req.body ?? {};
+    const max = Number(defaultMaxMarks ?? 100);
+    const passing = Number(defaultPassingMarks ?? 33);
+    if (!(passing > 0 && passing <= max && max < 10_000)) throw new Refused(400, 'Passing marks must be above 0 and not more than the maximum marks.');
+    const [sub] = await db
+      .insert(subjects)
+      .values({
+        organizationId: ctx.organizationId,
+        name: required(req.body?.name, 'Subject name'),
+        code: required(req.body?.code, 'Subject code').toUpperCase(),
+        subjectType: String(subjectType || 'compulsory'),
+        defaultMaxMarks: max.toFixed(2),
+        defaultPassingMarks: passing.toFixed(2),
+      })
+      .returning();
+    res.status(201).json({ subject: sub });
+  } catch (err) {
+    sendError(res, err, 'Create subject error', 'Unable to create subject.', 'A subject with this code already exists.');
+  }
+});
 
 academicsAttendanceTimetableRouter.patch(
   '/academics/class-subjects/:id/syllabus',
@@ -266,50 +337,72 @@ academicsAttendanceTimetableRouter.patch(
         res.status(404).json({ error: 'Class subject mapping not found.' });
         return;
       }
+      const own = await teacherSections(ctx);
+      if (own) {
+        const classSections = await db.select({ id: sections.id }).from(sections).where(eq(sections.classId, cs.classId));
+        if (!classSections.some((s) => own.has(s.id))) throw new Refused(403, 'You can only update the syllabus of your own classes.');
+      }
+      if (!Array.isArray(req.body?.syllabusTopics)) throw new Refused(400, 'Syllabus topics are required.');
+      const syllabusTopics = req.body.syllabusTopics.slice(0, 200).map((t: any, i: number) => ({
+        id: String(t?.id || `topic-${Date.now()}-${i}`),
+        title: required(t?.title, 'Topic title'),
+        ...(isoDate(t?.targetDate) ? { targetDate: isoDate(t.targetDate)! } : {}),
+        status: (['in_progress', 'completed'].includes(t?.status) ? t.status : 'pending') as 'pending' | 'in_progress' | 'completed',
+      }));
       const [updated] = await db
         .update(classSubjects)
-        .set({ syllabusTopics: req.body.syllabusTopics })
+        .set({ syllabusTopics })
         .where(eq(classSubjects.id, cs.id))
         .returning();
       res.json({ classSubject: updated });
     } catch (err) {
-      console.error('Update syllabus error:', err);
-      res.status(500).json({ error: 'Unable to update syllabus progress.' });
+      sendError(res, err, 'Update syllabus error', 'Unable to update syllabus progress.');
     }
   },
 );
 
-academicsAttendanceTimetableRouter.post(
-  '/academics/teacher-assignments',
-  requirePermission('academics.manage'),
-  async (req: ErpRequest, res) => {
-    try {
-      const ctx = req.ctx!;
-      const { teacherId, sectionId, subjectId } = req.body;
-      const [sec] = await db.select().from(sections).where(eq(sections.id, sectionId)).limit(1);
-      if (!sec) {
-        res.status(400).json({ error: 'Invalid section.' });
-        return;
-      }
-      const [created] = await db
+academicsAttendanceTimetableRouter.post('/academics/teacher-assignments', manageStructure, async (req: ErpRequest, res: Response) => {
+  try {
+    const ctx = req.ctx!;
+    const subjectId = required(req.body?.subjectId, 'Subject');
+    const teacherId = await classTeacher(ctx, required(req.body?.teacherId, 'Teacher'));
+    const sec = await campusSection(db, ctx.organizationId, ctx.activeCampusId, req.body?.sectionId);
+    const created = await db.transaction(async (tx) => {
+      const [row] = await tx
         .insert(teacherAssignments)
         .values({
           organizationId: ctx.organizationId,
           campusId: ctx.activeCampusId,
           academicYearId: ctx.activeAcademicYearId,
-          teacherId,
+          teacherId: teacherId!,
           classId: sec.classId,
-          sectionId,
+          sectionId: sec.id,
           subjectId,
         })
         .returning();
-      res.status(201).json({ assignment: created });
-    } catch (err) {
-      console.error('Assign teacher error:', err);
-      res.status(500).json({ error: 'Teacher is already assigned to this subject & section.' });
-    }
-  },
-);
+      // The class now studies this subject, so it needs a syllabus to track.
+      await tx.insert(classSubjects).values({ organizationId: ctx.organizationId, classId: sec.classId, subjectId }).onConflictDoNothing();
+      return row;
+    });
+    res.status(201).json({ assignment: created });
+  } catch (err) {
+    sendError(res, err, 'Assign teacher error', 'Unable to assign the teacher.', 'Teacher is already assigned to this subject & section.');
+  }
+});
+
+academicsAttendanceTimetableRouter.delete('/academics/teacher-assignments/:id', manageStructure, async (req: ErpRequest, res: Response) => {
+  try {
+    const ctx = req.ctx!;
+    const [gone] = await db
+      .delete(teacherAssignments)
+      .where(and(eq(teacherAssignments.id, req.params.id), eq(teacherAssignments.organizationId, ctx.organizationId), eq(teacherAssignments.campusId, ctx.activeCampusId)))
+      .returning({ id: teacherAssignments.id });
+    if (!gone) throw new Refused(404, 'Assignment not found.');
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Remove teacher assignment error', 'Unable to remove the assignment.');
+  }
+});
 
 // ============================================================================
 // ATTENDANCE, LEAVES & CORRECTIONS
@@ -321,7 +414,7 @@ academicsAttendanceTimetableRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const dateStr = String(req.query.date || todayPK());
+      const dateStr = isoDate(req.query.date) ?? todayPK();
       const sectionId = req.query.sectionId ? String(req.query.sectionId) : null;
 
       const enrs = await db
@@ -383,11 +476,29 @@ academicsAttendanceTimetableRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const { date, entries } = req.body;
-      if (!date || !Array.isArray(entries)) {
-        res.status(400).json({ error: 'Attendance date and entries are required.' });
-        return;
-      }
+      const date = registerDate(req.body?.date);
+      const entries = checkEntries(req.body?.entries);
+
+      // Class and section come from the enrolment, not from the client.
+      const ids = [...new Set(entries.map((e) => String(e.studentId)))];
+      const enrolled = ids.length
+        ? await db
+            .select()
+            .from(studentEnrollments)
+            .where(
+              and(
+                eq(studentEnrollments.organizationId, ctx.organizationId),
+                eq(studentEnrollments.campusId, ctx.activeCampusId),
+                eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
+                eq(studentEnrollments.isCurrent, true),
+                inArray(studentEnrollments.studentId, ids),
+              ),
+            )
+        : [];
+      if (enrolled.length !== ids.length) throw new Refused(400, 'Some students are no longer enrolled on this campus. Reload the register.');
+      const own = await teacherSections(ctx);
+      if (own && enrolled.some((e) => !own.has(e.sectionId))) throw new Refused(403, 'You can only mark attendance for your own sections.');
+      const enrolmentOf = new Map(enrolled.map((e) => [e.studentId, e]));
 
       // Parents are texted once: not again when the same register is saved a second time.
       const absentIds = entries.filter((e: any) => e.status === 'absent' && e.studentId).map((e: any) => String(e.studentId));
@@ -411,18 +522,18 @@ academicsAttendanceTimetableRouter.post(
 
       await db.transaction(async (tx) => {
         for (const item of entries) {
-          if (!item.studentId || !item.status || item.status === 'unmarked') continue;
+          const enr = enrolmentOf.get(String(item.studentId))!;
           await tx
             .insert(studentAttendance)
             .values({
               organizationId: ctx.organizationId,
               campusId: ctx.activeCampusId,
               academicYearId: ctx.activeAcademicYearId,
-              enrollmentId: item.enrollmentId,
-              studentId: item.studentId,
-              classId: item.classId,
-              sectionId: item.sectionId,
-              attendanceDate: String(date),
+              enrollmentId: enr.id,
+              studentId: enr.studentId,
+              classId: enr.classId,
+              sectionId: enr.sectionId,
+              attendanceDate: date,
               status: String(item.status),
               source: item.source || 'manual',
               markedBy: ctx.profileId,
@@ -438,6 +549,11 @@ academicsAttendanceTimetableRouter.post(
               },
             });
         }
+        await familyNotices(tx, stuIds, (s) => ({
+          eventCode: 'ATTENDANCE_ABSENT',
+          title: 'Absent from school',
+          message: `${s.firstName} ${s.lastName} was marked absent on ${date}. Please contact the school if this is unexpected.`,
+        }));
       });
 
       const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
@@ -489,8 +605,7 @@ academicsAttendanceTimetableRouter.post(
 
       res.json({ ok: true, smsSent, smsFailed });
     } catch (err) {
-      console.error('Bulk student attendance error:', err);
-      res.status(500).json({ error: 'Unable to save student attendance.' });
+      sendError(res, err, 'Bulk student attendance error', 'Unable to save student attendance.');
     }
   },
 );
@@ -501,7 +616,7 @@ academicsAttendanceTimetableRouter.get(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const dateStr = String(req.query.date || todayPK());
+      const dateStr = isoDate(req.query.date) ?? todayPK();
       const emps = await db
         .select()
         .from(employees)
@@ -553,19 +668,27 @@ academicsAttendanceTimetableRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const { date, entries } = req.body;
+      if (!hasPermission(ctx.permissions, 'staff.manage') && !hasPermission(ctx.permissions, 'attendance.approve')) {
+        throw new Refused(403, 'Forbidden: You cannot mark staff attendance.');
+      }
+      const date = registerDate(req.body?.date);
+      const entries = checkEntries(req.body?.entries);
+      const ids = [...new Set(entries.map((e) => String(e.employeeId)))];
+      const staff = ids.length
+        ? await db.select({ id: employees.id }).from(employees).where(and(eq(employees.campusId, ctx.activeCampusId), inArray(employees.id, ids)))
+        : [];
+      if (staff.length !== ids.length) throw new Refused(400, 'Some staff members are not on this campus. Reload the register.');
       await db.transaction(async (tx) => {
-        for (const item of entries || []) {
-          if (!item.employeeId || !item.status || item.status === 'unmarked') continue;
+        for (const item of entries) {
           await tx
             .insert(staffAttendance)
             .values({
               organizationId: ctx.organizationId,
               campusId: ctx.activeCampusId,
               employeeId: item.employeeId,
-              attendanceDate: String(date),
+              attendanceDate: date,
               status: String(item.status),
-              lateMinutes: Number(item.lateMinutes || 0),
+              lateMinutes: Number(item.lateMinutes) || 0,
               source: item.source || 'manual',
               markedBy: ctx.profileId,
               remarks: item.remarks || null,
@@ -574,17 +697,26 @@ academicsAttendanceTimetableRouter.post(
               target: [staffAttendance.employeeId, staffAttendance.attendanceDate],
               set: {
                 status: String(item.status),
-                lateMinutes: Number(item.lateMinutes || 0),
+                lateMinutes: Number(item.lateMinutes) || 0,
                 remarks: item.remarks || null,
                 markedBy: ctx.profileId,
               },
             });
         }
       });
+      await writeAuditLog({
+        organizationId: ctx.organizationId,
+        campusId: ctx.activeCampusId,
+        actorUserId: ctx.profileId,
+        actorName: ctx.fullName,
+        action: 'MARK_STAFF_ATTENDANCE',
+        module: 'attendance',
+        tableName: 'staff_attendance',
+        newValues: { date, count: entries.length },
+      });
       res.json({ ok: true });
     } catch (err) {
-      console.error('Bulk staff attendance error:', err);
-      res.status(500).json({ error: 'Unable to save staff attendance.' });
+      sendError(res, err, 'Bulk staff attendance error', 'Unable to save staff attendance.');
     }
   },
 );
@@ -631,55 +763,57 @@ academicsAttendanceTimetableRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const b = req.body;
+      const b = req.body ?? {};
+      const forStaff = b.applicantType === 'employee';
+      const startDate = isoDate(b.startDate);
+      const endDate = isoDate(b.endDate || b.startDate);
+      if (!startDate || !endDate || endDate < startDate) throw new Refused(400, 'Choose a start date and an end date that is not before it.');
+      if (Date.parse(endDate) - Date.parse(startDate) > 365 * 86_400_000) throw new Refused(400, 'A leave cannot be longer than one year.');
+      const isTeacher = ctx.effectiveRole === 'teacher';
+      let studentId: string | null = null;
+      let employeeId: string | null = null;
+      if (forStaff) {
+        employeeId = b.employeeId || ctx.linkedEmployeeId;
+        if (!employeeId) throw new Refused(400, 'Choose the staff member. Your account is not linked to a staff record.');
+        if (isTeacher && employeeId !== ctx.linkedEmployeeId) throw new Refused(403, 'You can only request leave for yourself or your students.');
+        const [emp] = await db.select({ id: employees.id }).from(employees).where(and(eq(employees.id, employeeId), eq(employees.campusId, ctx.activeCampusId)));
+        if (!emp) throw new Refused(400, 'This staff member is not on this campus.');
+      } else {
+        studentId = b.studentId || null;
+        if (!studentId) throw new Refused(400, 'Choose the student.');
+        const [enr] = await db
+          .select({ sectionId: studentEnrollments.sectionId })
+          .from(studentEnrollments)
+          .where(
+            and(
+              eq(studentEnrollments.studentId, studentId),
+              eq(studentEnrollments.campusId, ctx.activeCampusId),
+              eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
+              eq(studentEnrollments.isCurrent, true),
+            ),
+          );
+        if (!enr) throw new Refused(400, 'This student is not enrolled on this campus.');
+        const own = await teacherSections(ctx);
+        if (own && !own.has(enr.sectionId)) throw new Refused(403, 'You can only request leave for yourself or your students.');
+      }
       const [created] = await db
         .insert(leaveApplications)
         .values({
           organizationId: ctx.organizationId,
           campusId: ctx.activeCampusId,
-          applicantType: b.applicantType || 'student',
-          studentId: b.studentId || null,
-          employeeId: b.employeeId || null,
-          leaveType: b.leaveType || 'casual',
-          startDate: String(b.startDate),
-          endDate: String(b.endDate || b.startDate),
-          reason: String(b.reason || 'Personal leave'),
+          applicantType: forStaff ? 'employee' : 'student',
+          studentId,
+          employeeId,
+          leaveType: String(b.leaveType || 'casual'),
+          startDate,
+          endDate,
+          reason: String(b.reason || '').trim().slice(0, 1000) || 'Personal leave',
           submittedBy: ctx.profileId,
         })
         .returning();
       res.status(201).json({ leave: created });
     } catch (err) {
-      console.error('Create leave error:', err);
-      res.status(500).json({ error: 'Unable to submit leave application.' });
-    }
-  },
-);
-
-academicsAttendanceTimetableRouter.patch(
-  '/attendance/leaves/:id',
-  requirePermission('attendance.approve'),
-  async (req: ErpRequest, res) => {
-    try {
-      const ctx = req.ctx!;
-      const status = req.body.status === 'approved' ? 'approved' : 'rejected';
-      const [updated] = await db
-        .update(leaveApplications)
-        .set({
-          status,
-          reviewedBy: ctx.profileId,
-          reviewNotes: req.body.reviewNotes || null,
-        })
-        .where(
-          and(
-            eq(leaveApplications.id, req.params.id),
-            eq(leaveApplications.organizationId, ctx.organizationId),
-          ),
-        )
-        .returning();
-      res.json({ leave: updated });
-    } catch (err) {
-      console.error('Review leave error:', err);
-      res.status(500).json({ error: 'Unable to review leave application.' });
+      sendError(res, err, 'Create leave error', 'Unable to submit leave application.');
     }
   },
 );
@@ -690,86 +824,55 @@ academicsAttendanceTimetableRouter.post(
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const b = req.body;
+      const b = req.body ?? {};
+      const correctionType = String(b.correctionType || 'student_attendance');
+      const targetId = required(b.targetId, 'The record to correct');
+      const requestedValue = required(b.requestedValue, 'The corrected value');
+      const reason = required(b.reason, 'A reason');
+      await checkCorrection(db, ctx.organizationId, ctx.activeCampusId, correctionType, targetId, requestedValue);
       const [created] = await db
         .insert(correctionRequests)
         .values({
           organizationId: ctx.organizationId,
           campusId: ctx.activeCampusId,
-          correctionType: b.correctionType || 'student_attendance',
-          targetId: String(b.targetId),
-          targetLabel: String(b.targetLabel || 'Record Correction'),
+          correctionType,
+          targetId,
+          targetLabel: String(b.targetLabel || 'Record Correction').slice(0, 200),
           previousValue: String(b.previousValue || ''),
-          requestedValue: String(b.requestedValue || ''),
-          reason: String(b.reason || ''),
+          requestedValue,
+          reason,
           requestedBy: ctx.profileId,
         })
         .returning();
       res.status(201).json({ correction: created });
     } catch (err) {
-      console.error('Create correction error:', err);
-      res.status(500).json({ error: 'Unable to submit correction request.' });
+      sendError(res, err, 'Create correction error', 'Unable to submit correction request.');
     }
   },
 );
 
-academicsAttendanceTimetableRouter.patch(
-  '/attendance/corrections/:id',
-  requirePermission('attendance.approve'),
-  async (req: ErpRequest, res) => {
-    try {
-      const ctx = req.ctx!;
-      const nextStatus = req.body.status === 'approved' ? 'approved' : 'rejected';
+const reviewOf = (body: any) => {
+  if (body?.status !== 'approved' && body?.status !== 'rejected') throw new Refused(400, 'Choose approved or rejected.');
+  return { decision: body.status as 'approved' | 'rejected', note: String(body.reviewNotes ?? '').trim().slice(0, 400) || null };
+};
 
-      const updated = await db.transaction(async (tx) => {
-        const [corr] = await tx
-          .select()
-          .from(correctionRequests)
-          .where(
-            and(
-              eq(correctionRequests.id, req.params.id),
-              eq(correctionRequests.organizationId, ctx.organizationId),
-            ),
-          )
-          .limit(1);
-        if (!corr) throw new Error('NOT_FOUND');
+academicsAttendanceTimetableRouter.patch('/attendance/leaves/:id', requirePermission('attendance.approve'), async (req: ErpRequest, res) => {
+  try {
+    const { decision, note } = reviewOf(req.body);
+    res.json({ leave: await decide(req.ctx!, 'leave', String(req.params.id), decision, note) });
+  } catch (err) {
+    sendError(res, err, 'Review leave error', 'Unable to review leave application.');
+  }
+});
 
-        if (nextStatus === 'approved' && corr.correctionType === 'student_marks') {
-          const val = Number(corr.requestedValue);
-          if (!Number.isNaN(val)) {
-            await tx
-              .update(studentMarks)
-              .set({ obtainedMarks: val.toFixed(2), updatedAt: new Date() })
-              .where(and(eq(studentMarks.id, corr.targetId), eq(studentMarks.organizationId, ctx.organizationId)));
-          }
-        }
-
-        const [saved] = await tx
-          .update(correctionRequests)
-          .set({ status: nextStatus, approvedBy: ctx.profileId })
-          .where(eq(correctionRequests.id, corr.id))
-          .returning();
-        return saved;
-      });
-
-      await writeAuditLog({
-        organizationId: ctx.organizationId,
-        campusId: ctx.activeCampusId,
-        actorUserId: ctx.profileId,
-        actorName: ctx.fullName,
-        action: `CORRECTION_${nextStatus.toUpperCase()}`,
-        module: 'attendance',
-        tableName: 'correction_requests',
-        recordId: updated.id,
-      });
-
-      res.json({ correction: updated });
-    } catch (err) {
-      console.error('Review correction error:', err);
-      res.status(500).json({ error: 'Unable to process correction request.' });
-    }
-  },
-);
+academicsAttendanceTimetableRouter.patch('/attendance/corrections/:id', requirePermission('attendance.approve'), async (req: ErpRequest, res) => {
+  try {
+    const { decision, note } = reviewOf(req.body);
+    res.json({ correction: await decide(req.ctx!, 'correction', String(req.params.id), decision, note) });
+  } catch (err) {
+    sendError(res, err, 'Review correction error', 'Unable to process correction request.');
+  }
+});
 
 function parseTimeToMinutes(hhmm: string): number {
   const [h, m] = String(hhmm || '08:00').split(':').map((n) => Number(n));
@@ -826,6 +929,8 @@ academicsAttendanceTimetableRouter.get(
           and(
             eq(studentAttendance.organizationId, ctx.organizationId),
             eq(studentAttendance.campusId, ctx.activeCampusId),
+            eq(studentAttendance.academicYearId, ctx.activeAcademicYearId),
+            lte(studentAttendance.attendanceDate, todayPK()),
           ),
         );
 
@@ -985,8 +1090,9 @@ academicsAttendanceTimetableRouter.post(
       if (rawCode.startsWith('TALEEMCORE:STU:') || rawCode.startsWith('TALEEMCORE:EMP:')) {
         rawCode = rawCode.split(':').slice(2).join(':').trim();
       }
-      const dateStr = String(req.body?.date || todayPK());
+      const dateStr = registerDate(req.body?.date || todayPK());
       const checkInTime = String(req.body?.checkInTime || timePK());
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(checkInTime)) throw new Refused(400, 'Check-in time must look like 08:15.');
 
       if (!rawCode) {
         res.status(400).json({ error: 'Enter or scan a Student Admission # or Employee Code.' });
@@ -1010,7 +1116,10 @@ academicsAttendanceTimetableRouter.post(
       const actualMins = parseTimeToMinutes(checkInTime);
       const diffMins = Math.max(0, actualMins - startMins);
       const isLate = actualMins > startMins + graceMins;
-      const computedStatus = isLate ? 'late' : 'present';
+      const isHalfDay = isLate && diffMins >= (org?.settings?.halfDayAfterMinutes ?? 120);
+      const computedStatus = isHalfDay ? 'half_day' : isLate ? 'late' : 'present';
+      // A second scan the same day (leaving school, or by mistake) must not turn "present" into "late".
+      const arrived = ['present', 'late', 'half_day'];
 
       // Match student first
       const campusEnrs = await db
@@ -1028,7 +1137,7 @@ academicsAttendanceTimetableRouter.post(
 
       const matchedStu = campusEnrs.find((r) => r.student.admissionNumber.toUpperCase() === rawCode);
       if (matchedStu) {
-        await db
+        const [saved] = await db
           .insert(studentAttendance)
           .values({
             organizationId: ctx.organizationId,
@@ -1053,16 +1162,25 @@ academicsAttendanceTimetableRouter.post(
               markedBy: ctx.profileId,
               updatedAt: new Date(),
             },
-          });
+            setWhere: notInArray(studentAttendance.status, arrived),
+          })
+          .returning({ status: studentAttendance.status });
+        const [earlier] = saved
+          ? []
+          : await db
+              .select({ status: studentAttendance.status })
+              .from(studentAttendance)
+              .where(and(eq(studentAttendance.studentId, matchedStu.student.id), eq(studentAttendance.attendanceDate, dateStr)));
 
         res.json({
           ok: true,
+          alreadyCheckedIn: !saved,
           record: {
             type: 'student',
             code: matchedStu.student.admissionNumber,
             fullName: `${matchedStu.student.firstName} ${matchedStu.student.lastName}`,
-            status: computedStatus,
-            lateMinutes: isLate ? diffMins : 0,
+            status: (saved ?? earlier).status,
+            lateMinutes: saved && isLate ? diffMins : 0,
             checkInTime,
             date: dateStr,
           },
@@ -1088,7 +1206,7 @@ academicsAttendanceTimetableRouter.post(
           res.status(403).json({ error: 'Staff kiosk check-in is disabled in Portal Configuration.' });
           return;
         }
-        await db
+        const [saved] = await db
           .insert(staffAttendance)
           .values({
             organizationId: ctx.organizationId,
@@ -1110,16 +1228,25 @@ academicsAttendanceTimetableRouter.post(
               remarks: `Kiosk check-in at ${checkInTime}`,
               markedBy: ctx.profileId,
             },
-          });
+            setWhere: notInArray(staffAttendance.status, arrived),
+          })
+          .returning({ status: staffAttendance.status });
+        const [earlier] = saved
+          ? []
+          : await db
+              .select({ status: staffAttendance.status })
+              .from(staffAttendance)
+              .where(and(eq(staffAttendance.employeeId, matchedEmp.id), eq(staffAttendance.attendanceDate, dateStr)));
 
         res.json({
           ok: true,
+          alreadyCheckedIn: !saved,
           record: {
             type: 'staff',
             code: matchedEmp.employeeCode,
             fullName: `${matchedEmp.firstName} ${matchedEmp.lastName}`,
-            status: computedStatus,
-            lateMinutes: isLate ? diffMins : 0,
+            status: (saved ?? earlier).status,
+            lateMinutes: saved && isLate ? diffMins : 0,
             checkInTime,
             date: dateStr,
           },
@@ -1129,8 +1256,7 @@ academicsAttendanceTimetableRouter.post(
 
       res.status(404).json({ error: `No active student or staff member found with code "${rawCode}" in this campus.` });
     } catch (err) {
-      console.error('Kiosk check-in error:', err);
-      res.status(500).json({ error: 'Unable to process kiosk check-in.' });
+      sendError(res, err, 'Kiosk check-in error', 'Unable to process kiosk check-in.');
     }
   },
 );
@@ -1186,17 +1312,68 @@ academicsAttendanceTimetableRouter.get(
   },
 );
 
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+academicsAttendanceTimetableRouter.patch('/timetable/setup', requirePermission('timetable.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const b = req.body ?? {};
+    const unique = (codes: string[], what: string) => {
+      if (new Set(codes.map((c) => c.toUpperCase())).size !== codes.length) throw new Refused(400, `Each ${what} needs its own code.`);
+    };
+    const saved = await db.transaction(async (tx) => {
+      const [campus] = await tx.select().from(campuses).where(eq(campuses.id, ctx.activeCampusId)).for('update');
+      let { periods, classrooms } = campus;
+      if (Array.isArray(b.periods)) {
+        periods = b.periods.slice(0, 20).map((p: any, i: number) => {
+          const startTime = String(p?.startTime ?? '');
+          const endTime = String(p?.endTime ?? '');
+          if (!HHMM.test(startTime) || !HHMM.test(endTime) || endTime <= startTime) throw new Refused(400, 'Each period needs a start time and a later end time.');
+          return { id: required(p?.id, 'Period code'), name: required(p?.name, 'Period name'), periodOrder: i + 1, startTime, endTime, isBreak: Boolean(p?.isBreak) };
+        });
+        unique(periods.map((p) => p.id), 'period');
+      }
+      if (Array.isArray(b.classrooms)) {
+        classrooms = b.classrooms.slice(0, 300).map((r: any) => {
+          const roomCode = required(r?.roomCode, 'Room code');
+          return { id: String(r?.id || roomCode), roomCode, name: String(r?.name || '').trim() || roomCode, capacity: Math.max(1, Math.round(Number(r?.capacity)) || 35), isLab: Boolean(r?.isLab) };
+        });
+        unique(classrooms.map((r) => r.roomCode), 'room');
+      }
+      const used = await tx
+        .select({ period: timetableEntries.periodCode, room: timetableEntries.classroomCode })
+        .from(timetableEntries)
+        .where(and(eq(timetableEntries.campusId, campus.id), eq(timetableEntries.academicYearId, ctx.activeAcademicYearId)));
+      const lostPeriod = used.find((u) => !periods.some((p) => p.id === u.period && !p.isBreak));
+      if (lostPeriod) throw new Refused(409, `Period ${lostPeriod.period} is used in the timetable. Remove those lessons first.`);
+      const lostRoom = used.find((u) => !classrooms.some((r) => r.roomCode === u.room));
+      if (lostRoom) throw new Refused(409, `Room ${lostRoom.room} is used in the timetable. Remove those lessons first.`);
+      const [updated] = await tx.update(campuses).set({ periods, classrooms }).where(eq(campuses.id, campus.id)).returning();
+      return updated;
+    });
+    res.json({ periods: saved.periods, classrooms: saved.classrooms });
+  } catch (err) {
+    sendError(res, err, 'Timetable setup error', 'Unable to save periods and rooms.');
+  }
+});
+
 academicsAttendanceTimetableRouter.post(
   '/timetable',
   requirePermission('timetable.manage'),
   async (req: ErpRequest, res) => {
     try {
       const ctx = req.ctx!;
-      const { sectionId, dayOfWeek, periodCode, subjectId, teacherId, classroomCode } = req.body;
+      const { sectionId, dayOfWeek, periodCode, subjectId, teacherId, classroomCode } = req.body ?? {};
       if (!sectionId || !dayOfWeek || !periodCode || !subjectId || !teacherId || !classroomCode) {
         res.status(400).json({ error: 'Section, day, period, subject, teacher, and classroom are required.' });
         return;
       }
+      const section = await campusSection(db, ctx.organizationId, ctx.activeCampusId, sectionId);
+      const day = Number(dayOfWeek);
+      if (!Number.isInteger(day) || day < 1 || day > 7) throw new Refused(400, 'Choose a day of the week.');
+      const [campus] = await db.select().from(campuses).where(eq(campuses.id, ctx.activeCampusId));
+      if (!campus.periods.some((p) => p.id === periodCode && !p.isBreak)) throw new Refused(400, 'Choose a teaching period of this campus.');
+      if (!campus.classrooms.some((r) => r.roomCode === classroomCode)) throw new Refused(400, 'Choose a room of this campus.');
 
       const [created] = await db
         .insert(timetableEntries)
@@ -1204,11 +1381,11 @@ academicsAttendanceTimetableRouter.post(
           organizationId: ctx.organizationId,
           campusId: ctx.activeCampusId,
           academicYearId: ctx.activeAcademicYearId,
-          sectionId,
-          dayOfWeek: Number(dayOfWeek),
+          sectionId: section.id,
+          dayOfWeek: day,
           periodCode: String(periodCode),
           subjectId,
-          teacherId,
+          teacherId: (await classTeacher(ctx, teacherId))!,
           classroomCode: String(classroomCode),
         })
         .returning();
@@ -1222,26 +1399,23 @@ academicsAttendanceTimetableRouter.post(
         module: 'timetable',
         tableName: 'timetable_entries',
         recordId: created.id,
-        newValues: { dayOfWeek, periodCode, classroomCode },
+        newValues: { dayOfWeek: day, periodCode, classroomCode },
       });
 
       res.status(201).json({ entry: created });
     } catch (err: any) {
-      if (err?.code === '23505') {
-        const cName = String(err?.constraint || '');
-        if (cName.includes('teacher')) {
-          res.status(409).json({ error: 'Schedule Conflict: Selected teacher is already assigned to another class in this period.' });
-          return;
-        }
-        if (cName.includes('room')) {
-          res.status(409).json({ error: 'Room Conflict: Selected classroom is already booked in this period.' });
-          return;
-        }
-        res.status(409).json({ error: 'Section Conflict: This section already has a subject scheduled in this period.' });
-        return;
-      }
-      console.error('Create timetable error:', err);
-      res.status(500).json({ error: 'Unable to schedule timetable slot.' });
+      const index = String((err?.cause ?? err)?.constraint || '');
+      sendError(
+        res,
+        err,
+        'Create timetable error',
+        'Unable to schedule timetable slot.',
+        index.includes('teacher')
+          ? 'Schedule Conflict: Selected teacher is already assigned to another class in this period.'
+          : index.includes('room')
+            ? 'Room Conflict: Selected classroom is already booked in this period.'
+            : 'Section Conflict: This section already has a subject scheduled in this period.',
+      );
     }
   },
 );

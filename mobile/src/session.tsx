@@ -3,6 +3,7 @@ import Constants from 'expo-constants';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { createContext, ReactNode, useContext, useEffect, useState } from 'react';
 import { Alert, AppState } from 'react-native';
+import { ApiError } from './api';
 import { api, outbox, signOut } from './client';
 import { auth } from './firebase';
 import { registerForPush } from './push';
@@ -20,7 +21,7 @@ type Session = {
   campusId?: string;
   setCampusId: (id: string) => void;
   childId?: string;
-  setChildId: (id: string) => void;
+  setChildId: (id: string | undefined) => void;
 };
 
 const Context = createContext<Session | null>(null);
@@ -37,10 +38,13 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
   const [campusId, setCampusId] = useState<string>();
   const [childId, setChildId] = useState<string>();
   const boot = useQuery({ queryKey: [uid, 'bootstrap'], queryFn: () => api('/session/bootstrap') });
-  const role = boot.data ? roleGroup(boot.data.user.effectiveRole) : null;
+  // Access was taken away: saved data on the phone must not keep the app open.
+  const denied = boot.error instanceof ApiError && boot.error.status === 403;
+  const role = boot.data && !denied ? roleGroup(boot.data.user.effectiveRole) : null;
+  const ready = !!role && !boot.data.user.mustChangePassword;
 
   useEffect(() => {
-    if (!role) return;
+    if (!ready) return;
     registerForPush(api).catch(() => {});
     // A background send has no screen of its own, so a rejection is announced.
     const flush = () =>
@@ -56,10 +60,10 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
       }
     });
     return () => sub.remove();
-  }, [role, uid]);
+  }, [ready, uid]);
 
   const signOutButton = <Button title="Sign out" kind="plain" onPress={signOut} />;
-  if (!boot.data) {
+  if (!boot.data || denied) {
     if (!boot.error) return <Splash />;
     if (/verify your email/i.test(boot.error.message)) return <VerifyEmail onDone={() => boot.refetch()} />;
     return (

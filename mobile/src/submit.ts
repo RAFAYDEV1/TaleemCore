@@ -15,6 +15,7 @@ export function useSubmit() {
       return true;
     } catch (err: any) {
       setError(err.message);
+      if (err.status === 409) void queryClient.invalidateQueries(); // already done elsewhere: show the current state
       return false;
     } finally {
       setBusy(false);

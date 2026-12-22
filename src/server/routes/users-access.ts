@@ -4,9 +4,11 @@ import { db } from '../../db/index.ts';
 import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees, deviceTokens, notificationReads } from '../../db/schema.ts';
 import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
-import { createLogin, temporaryPassword } from '../tempPassword.ts';
+import { createLogin, deleteUnusedLogin, temporaryPassword } from '../tempPassword.ts';
+import { checkIds, UUID } from '../guard.ts';
 
 export const usersAccessRouter = Router();
+checkIds(usersAccessRouter, 'id');
 
 class Refused extends Error {}
 
@@ -18,6 +20,7 @@ async function validCampusIds(orgId: string, ids: unknown): Promise<string[] | n
   if (!Array.isArray(ids)) return null;
   const wanted = ids.map(String);
   if (wanted.length === 0) return [];
+  if (!wanted.every((id) => UUID.test(id))) return null;
   const rows = await db
     .select({ id: campuses.id })
     .from(campuses)
@@ -312,6 +315,11 @@ usersAccessRouter.patch('/settings/users/:id', requirePermission('settings.manag
         res.status(400).json({ error: 'Invalid campus selection.' });
         return;
       }
+      const [current] = await db.select({ code: roles.code }).from(userRoles).innerJoin(roles, eq(roles.id, userRoles.roleId)).where(eq(userRoles.userId, id)).limit(1);
+      if (!campusIds.length && !ORG_WIDE.includes(newRole?.code ?? current?.code ?? '')) {
+        res.status(400).json({ error: 'Choose at least one valid campus for this role.' });
+        return;
+      }
       set.campusAccessIds = campusIds;
       set.activeCampusId = campusIds.includes(target.activeCampusId ?? '') ? target.activeCampusId : (campusIds[0] ?? null);
     }
@@ -373,6 +381,11 @@ usersAccessRouter.delete('/settings/users/:id', requirePermission('settings.mana
       await tx.delete(notificationReads).where(eq(notificationReads.profileId, id));
       await tx.delete(profiles).where(eq(profiles.id, id));
     });
+
+    // A sign-in we made and nobody used would otherwise block adding this email again with a new temporary password.
+    if (target.firebaseUid && target.mustChangePassword && !target.lastLoginAt) {
+      await deleteUnusedLogin(target.email, temporaryPassword(id)).catch((err) => console.error('Unused sign-in not removed:', err));
+    }
 
     await writeAuditLog({
       organizationId: ctx.organizationId,

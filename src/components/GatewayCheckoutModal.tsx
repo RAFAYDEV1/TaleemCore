@@ -161,6 +161,7 @@ export const GatewayCheckoutModal: React.FC<GatewayCheckoutModalProps> = ({
   };
 
   const handleCancelPending = async () => {
+    setBusy(true);
     if (checkout?.checkoutToken) {
       try {
         await apiFetch('/api/fees/gateway/fail', {
@@ -174,13 +175,15 @@ export const GatewayCheckoutModal: React.FC<GatewayCheckoutModalProps> = ({
         // Ignore cleanup failure
       }
     }
+    setBusy(false);
     onClose();
   };
 
   return (
     <Modal
       open={open}
-      onClose={step === 'authorize' ? handleCancelPending : onClose}
+      // Closing mid-request would cancel a payment that is being settled.
+      onClose={busy ? () => {} : step === 'authorize' ? handleCancelPending : onClose}
       title="Pakistani Online Fee Checkout — JazzCash · Easypaisa · 1-Bill"
       wide
     >
@@ -327,6 +330,7 @@ export const GatewayCheckoutModal: React.FC<GatewayCheckoutModalProps> = ({
                 required
                 min={1}
                 max={remaining}
+                step="any"
                 readOnly={!allowPartial}
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}

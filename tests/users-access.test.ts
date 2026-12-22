@@ -23,7 +23,7 @@ test('invite, duplicate, role change, self-protection', async (t) => {
   const app = express();
   app.use(express.json());
   app.use((req: any, _res, next) => {
-    req.ctx = { organizationId: org.id, profileId: 'self-id', fullName: 'Test Admin', permissions: ['*'] };
+    req.ctx = { organizationId: org.id, profileId: '00000000-0000-0000-0000-000000000001', fullName: 'Test Admin', permissions: ['*'] };
     next();
   });
   app.use(usersAccessRouter);

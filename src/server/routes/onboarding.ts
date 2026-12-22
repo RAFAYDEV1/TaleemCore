@@ -5,14 +5,24 @@ import { organizations, campuses, academicYears, profiles, roles, userRoles, acc
 import type { AuthRequest } from '../../middleware/auth.ts';
 import { DEFAULT_ROLE_DEFINITIONS, clearContextCache } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
+import { Refused } from '../guard.ts';
+import { todayPK } from '../../lib/today.ts';
+
+// A usable timetable from day one; the school edits these under Timetable > Periods & Rooms.
+const STARTER_PERIODS = [
+  ['P1', 'Period 1', '08:00', '08:40'],
+  ['P2', 'Period 2', '08:40', '09:20'],
+  ['P3', 'Period 3', '09:20', '10:00'],
+  ['P4', 'Period 4', '10:00', '10:40'],
+  ['BRK', 'Recess Break', '10:40', '11:05'],
+  ['P5', 'Period 5', '11:05', '11:45'],
+  ['P6', 'Period 6', '11:45', '12:25'],
+  ['P7', 'Period 7', '12:25', '13:05'],
+].map(([id, name, startTime, endTime], i) => ({ id, name, periodOrder: i + 1, startTime, endTime, isBreak: id === 'BRK' }));
+const STARTER_ROOMS = [1, 2, 3, 4, 5, 6].map((n) => ({ id: `R${n}`, roomCode: `R${n}`, name: `Room ${n}`, capacity: 40, isLab: false }));
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-class Refused extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
 
 /** The caller's profile id, creating it if new. Refuses anyone who already belongs to a real school. */
 async function claimableProfileId(tx: Tx, uid: string, email: string, fullName: string): Promise<string> {
@@ -62,8 +72,8 @@ export async function onboard(req: AuthRequest, res: Response): Promise<void> {
         .slice(0, 4) || 'SCH';
 
     // Pakistani school year starts in April.
-    const now = new Date();
-    const startYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const [year, month] = todayPK().split('-').map(Number);
+    const startYear = month >= 4 ? year : year - 1;
 
     const result = await db.transaction(async (tx) => {
       // Serialise double submits, then re-check inside the lock: one own school per account.
@@ -126,7 +136,8 @@ export async function onboard(req: AuthRequest, res: Response): Promise<void> {
                 { grade: 'B', minPercentage: 70, maxPercentage: 79.99, gpaPoint: 3.2, remarks: 'Very Good' },
                 { grade: 'C', minPercentage: 60, maxPercentage: 69.99, gpaPoint: 2.7, remarks: 'Good' },
                 { grade: 'D', minPercentage: 50, maxPercentage: 59.99, gpaPoint: 2.2, remarks: 'Satisfactory' },
-                { grade: 'F', minPercentage: 0, maxPercentage: 49.99, gpaPoint: 0.0, remarks: 'Needs Improvement' },
+                { grade: 'E', minPercentage: 33, maxPercentage: 49.99, gpaPoint: 1.0, remarks: 'Pass' },
+                { grade: 'F', minPercentage: 0, maxPercentage: 32.99, gpaPoint: 0.0, remarks: 'Needs Improvement' },
               ],
             },
           ],
@@ -144,6 +155,8 @@ export async function onboard(req: AuthRequest, res: Response): Promise<void> {
           phone: phone || null,
           isMain: true,
           isActive: true,
+          periods: STARTER_PERIODS,
+          classrooms: STARTER_ROOMS,
         })
         .returning();
 

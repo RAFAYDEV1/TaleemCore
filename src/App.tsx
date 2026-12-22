@@ -1,7 +1,7 @@
 import React, { lazy, Suspense } from 'react';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { AppShell, AuthScreen } from './components/AppShell';
-import { isDemoGuest } from './lib/firebase';
+import { isDemoGuest, logOut } from './lib/firebase';
 import { VerifyEmailDialog } from './components/VerifyEmailDialog';
 import { SchoolSetup } from './components/SchoolSetup';
 import { ChangePasswordDialog } from './components/ChangePasswordDialog';
@@ -77,6 +77,9 @@ const ErpWorkspace: React.FC = () => {
             className="px-4 py-2 bg-indigo-800 text-white text-xs font-semibold rounded cursor-pointer"
           >
             Retry Connection
+          </button>
+          <button onClick={() => logOut()} className="ml-3 text-xs font-medium text-slate-600 hover:underline cursor-pointer">
+            Sign out
           </button>
         </div>
       </div>

@@ -7,7 +7,10 @@ let send: typeof fetch = (...args) => fetch(...args);
 export const setIdentityFetch = (f: typeof fetch) => { send = f; };
 
 async function identity(method: string, body: object): Promise<any> {
-  const res = await send(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${firebaseConfig.apiKey}`, {
+  // The same variable firebase-admin uses to verify tokens against a local emulator.
+  const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  const origin = emulator ? `http://${emulator}/identitytoolkit.googleapis.com` : 'https://identitytoolkit.googleapis.com';
+  const res = await send(`${origin}/v1/accounts:${method}?key=${firebaseConfig.apiKey}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -36,6 +39,12 @@ export async function createLogin(email: string, password: string): Promise<stri
     if (String(err.message).startsWith('EMAIL_EXISTS')) return null;
     throw err;
   }
+}
+
+/** Removes a sign-in we created that nobody has used, by signing in with its temporary password. */
+export async function deleteUnusedLogin(email: string, password: string): Promise<void> {
+  const { idToken } = await identity('signInWithPassword', { email, password, returnSecureToken: true });
+  await identity('delete', { idToken });
 }
 
 /** False once the password was changed by any route (web, mobile, reset email) or no password is in use. */
