@@ -598,7 +598,6 @@ feesAccountingPayrollRouter.post(
         }
 
         if (createdInvoices.length) {
-          const title = `New Fee Challan${createdInvoices.length === 1 ? '' : 's'} Issued`;
           const message = `Billing month ${month} (${challanType}) challan issued with due date ${dueDate}.`;
           if (effectiveTargetMode === 'campus') {
             await tx.insert(notifications).values({
@@ -608,7 +607,8 @@ feesAccountingPayrollRouter.post(
               channel: 'in_app',
               deliveryStatus: 'delivered',
               eventCode: 'FEE_CHALLAN_ISSUED',
-              title: `${createdInvoices.length} ${title}`,
+              // One notice for every family, so no campus-wide count.
+              title: 'New Fee Challan Issued',
               message,
             });
           } else {
