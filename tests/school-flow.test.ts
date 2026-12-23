@@ -109,6 +109,8 @@ test('fees: bill, pay in parts, same balance everywhere, ledger moves', async ()
   const first = await bill();
   status(first, 201);
   assert.equal(first.body.generated, 3);
+  const notice = (await get(u.parent, '/mobile/notifications')).notifications.find((n: any) => n.eventCode === 'FEE_CHALLAN_ISSUED');
+  assert.equal(notice?.title, 'New Fee Challan Issued', 'a family is not shown the campus-wide count');
   assert.equal((await bill({ billingMonth: `${today.slice(0, 7)}-05` })).body.generated, 0, 'the same month is not billed twice');
   challan = first.body.invoices.find((i: any) => i.studentId === s.kid.id);
   const [voidable] = first.body.invoices;
