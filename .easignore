@@ -1,0 +1,20 @@
+# The app lives in mobile/; nothing else goes to the build server.
+/*
+!/mobile
+node_modules/
+.expo/
+dist/
+web-build/
+/ios
+/android
+.env*.local
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.mobileprovision
+# Local preview stand-ins and scratch files
+*.web.ts
+.expo-go-qr.png
+.claude/

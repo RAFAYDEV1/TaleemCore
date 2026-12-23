@@ -12,7 +12,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#3730A3",
+        "backgroundColor": "#0F766E",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
@@ -33,10 +33,16 @@
         {
           "image": "./assets/splash-icon.png",
           "imageWidth": 180,
-          "backgroundColor": "#3730A3"
+          "backgroundColor": "#0F766E"
         }
       ]
     ],
-    "scheme": "taleemcore"
+    "scheme": "taleemcore",
+    "extra": {
+      "eas": {
+        "projectId": "d59a4d06-f9b0-4029-81d7-88d652e8f163"
+      }
+    },
+    "owner": "abdulrafayali"
   }
 }
