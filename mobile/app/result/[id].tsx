@@ -1,7 +1,7 @@
 import { useLocalSearchParams } from 'expo-router';
 import { View } from 'react-native';
 import { usePortal } from '../../src/portal';
-import { Badge, Card, Empty, Line, Loading, Page, Ring, styles, Text } from '../../src/ui';
+import { Card, Empty, Hero, IconBubble, Loading, Page, styles, Text } from '../../src/ui';
 
 export default function Result() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -11,16 +11,19 @@ export default function Result() {
   const { report, exam } = found;
   return (
     <Page query={query}>
-      <Card title={exam.name} right={<Badge status={report.isPassed ? 'Passed' : 'Not passed'} tone={report.isPassed ? 'ok' : 'danger'} />}>
-        <View style={{ alignItems: 'center', gap: 8 }}>
-          <Ring size={140} percent={report.percentage} tone={report.isPassed ? 'ok' : 'danger'} />
-          <Text style={styles.heading}>Grade {report.grade}</Text>
-          <Text style={styles.muted}>{student!.student.fullName}</Text>
-        </View>
-      </Card>
+      <Hero
+        pill={exam.name}
+        title={`${report.percentage}% overall`}
+        tags={[`Grade ${report.grade}`, report.isPassed ? 'Passed' : 'Not passed', student!.student.fullName]}
+        icon="ribbon-outline"
+      />
       <Card title="Subjects">
         {(report.subjectBreakdown ?? []).map((s: any) => (
-          <Line key={s.subjectId} left={s.subjectName} right={s.isAbsent ? 'Absent' : `${s.obtainedMarks ?? '—'} / ${s.totalMarks}`} />
+          <View key={s.subjectId} style={styles.row}>
+            <IconBubble icon="book-outline" size={36} />
+            <Text style={[styles.heading, { flex: 1 }]}>{s.subjectName}</Text>
+            <Text style={styles.text}>{s.isAbsent ? 'Absent' : `${s.obtainedMarks ?? '—'} / ${s.totalMarks}`}</Text>
+          </View>
         ))}
       </Card>
       {report.teacherRemarks ? (

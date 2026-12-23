@@ -23,7 +23,7 @@ export function TabBar({ state, position, emitter, navigateToTab, items }: Mater
       <View
         accessibilityRole="tablist"
         onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-        style={{ flexDirection: 'row', backgroundColor: colors.card, borderRadius: radius.pill, padding: EDGE, elevation: 8, shadowColor: '#1e1b4b', shadowOpacity: 0.14, shadowRadius: 18, shadowOffset: { width: 0, height: 6 } }}
+        style={{ flexDirection: 'row', backgroundColor: colors.border, borderRadius: radius.pill, padding: EDGE }}
       >
         {slot ? <Animated.View style={{ position: 'absolute', top: EDGE, bottom: EDGE, left: EDGE, width: slot, borderRadius: radius.pill, backgroundColor: colors.primary, transform: [{ translateX: x }] }} /> : null}
         {items.map((item) => {
@@ -37,12 +37,6 @@ export function TabBar({ state, position, emitter, navigateToTab, items }: Mater
             const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
             if (!focused && !event.defaultPrevented) navigateToTab(route.key);
           };
-          const face = (name: string, color: string) => (
-            <>
-              <Ionicons name={name as IconName} size={21} color={color} />
-              <Text style={{ color, fontSize: 10, fontWeight: '600' }} numberOfLines={1} maxFontSizeMultiplier={1}>{item.title}</Text>
-            </>
-          );
           return (
             <Pressable
               key={route.key}
@@ -52,8 +46,16 @@ export function TabBar({ state, position, emitter, navigateToTab, items }: Mater
               accessibilityLabel={item.badge ? `${item.title}, ${item.badge} unread` : item.title}
               style={{ flex: 1, height: 50 }}
             >
-              <View style={styles.face}>{face(`${item.icon}-outline`, colors.muted)}</View>
-              <Animated.View style={[styles.face, { opacity: covered }]}>{face(item.icon, '#ffffff')}</Animated.View>
+              {/* A white circle while idle; it gives way to the sliding pill, which carries the label. */}
+              <Animated.View style={[styles.face, { opacity: covered.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }]}>
+                <View style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' }}>
+                  <Ionicons name={`${item.icon}-outline` as IconName} size={21} color={colors.text} />
+                </View>
+              </Animated.View>
+              <Animated.View style={[styles.face, { opacity: covered }]}>
+                <Ionicons name={item.icon as IconName} size={21} color="#ffffff" />
+                <Text style={{ color: '#ffffff', fontSize: 10, fontWeight: '600' }} numberOfLines={1} maxFontSizeMultiplier={1}>{item.title}</Text>
+              </Animated.View>
               {item.badge ? (
                 <View style={{ position: 'absolute', top: 2, left: '55%', minWidth: 17, height: 17, borderRadius: 9, paddingHorizontal: 4, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center' }}>
                   <Text style={{ color: '#ffffff', fontSize: 10, fontWeight: '700' }} maxFontSizeMultiplier={1}>{item.badge > 99 ? '99+' : item.badge}</Text>

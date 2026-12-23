@@ -8,7 +8,7 @@ import { useHeader, usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
 import { useSubmit } from '../../src/submit';
-import { Avatar, Badge, Button, Card, confirm, DateField, Empty, Field, InputRef, Loading, Notice, Screen, styles, Text, useToast } from '../../src/ui';
+import { Avatar, Badge, Button, Card, confirm, DateField, Empty, Field, Hero, InputRef, Loading, Notice, Screen, styles, Text, useToast } from '../../src/ui';
 
 const STATUSES = ['present', 'absent', 'late', 'leave'];
 const today = () => toIsoDate(new Date());
@@ -31,6 +31,9 @@ export default function Classes() {
           </View>
         </Card>
       ) : null}
+      {sections.filter((c) => c.sectionId === sectionId).map((c) => (
+        <Hero key={c.sectionId} pill={formatDate(today())} title={`${c.className} ${c.sectionName}`} tags={[`${c.studentCount} students`, ...new Set<string>(data.assignedClasses.filter((a: any) => a.sectionId === c.sectionId).map((a: any) => a.subjectName))]} icon="easel-outline" />
+      ))}
       {sectionId ? <Register key={`${sectionId}|${today()}`} sectionId={sectionId} date={today()} /> : null}
 
       {data ? <Text style={styles.section}>Grade homework</Text> : null}

@@ -19,6 +19,16 @@ export function todayPeriods<T extends { dayOfWeek: number; periodCode: unknown 
     .sort((a, b) => String(a.periodCode).localeCompare(String(b.periodCode), undefined, { numeric: true }));
 }
 
+/** Monday to Saturday of the school week, and which of them is today. On Sunday, the coming week. */
+export function weekDays(now = new Date()) {
+  const today = now.getDay() || 1;
+  const monday = now.getDate() - now.getDay() + 1;
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((label, i) => ({
+    day: i + 1, label, date: new Date(now.getFullYear(), now.getMonth(), monday + i).getDate(),
+  }));
+  return { days, today };
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** "2027-01-05" as "5 Jan 2027", exactly as written. A UTC timestamp shows its date in Pakistan (UTC+5, no DST). */

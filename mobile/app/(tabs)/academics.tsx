@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import { formatDate, todayPeriods } from '../../src/format';
 import { useHeader, ChildSwitcher, usePortal } from '../../src/portal';
-import { Badge, Button, Card, Empty, Line, Loading, Row, Screen, styles, Text } from '../../src/ui';
+import { Badge, Button, Card, Empty, Line, Loading, Row, Screen, styles, Text, Timeline } from '../../src/ui';
 
 const DAYS = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -89,13 +89,7 @@ function Timetable({ entries }: { entries: any[] }) {
           <Button key={d} kind="chip" title={(DAYS[d] ?? `Day ${d}`).slice(0, 3)} selected={d === day} onPress={() => setPicked(d)} />
         ))}
       </View>
-      {periods.map((t) => (
-        <View key={t.id} style={styles.row}>
-          <Badge status={String(t.periodCode)} tone="primary" />
-          <Text style={[styles.text, { flex: 1 }]}>{t.subjectName}</Text>
-          <Text style={styles.muted}>{t.classroomCode}</Text>
-        </View>
-      ))}
+      <Timeline periods={periods} detail={(t) => t.classroomCode} />
     </Card>
   );
 }

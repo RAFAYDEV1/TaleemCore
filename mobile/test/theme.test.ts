@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatDate, formatTime, toIsoDate, fromIsoDate, isEmail } from '../src/format';
-import { colors, tones } from '../src/theme';
+import { formatDate, formatTime, toIsoDate, fromIsoDate, isEmail, weekDays } from '../src/format';
+import { applyPalette, colors, tones } from '../src/theme';
 
 const luminance = (hex: string) => {
   const full = hex.length === 4 ? hex.replace(/[0-9a-f]/gi, '$&$&') : hex;
@@ -13,13 +13,32 @@ const contrast = (a: string, b: string) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-test('every text colour is readable on its background (WCAG AA)', () => {
-  const pairs: [string, string][] = [
-    [colors.text, colors.bg], [colors.muted, colors.bg], [colors.muted, colors.card], [colors.primary, colors.card],
-    [colors.onPrimary, colors.primary], ['#ffffff', colors.primary], ['#ffffff', colors.danger], ['#ffffff', colors.ok],
-    ...Object.values(tones).map((t): [string, string] => [t.fg, t.bg]),
-  ];
-  for (const [fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${fg} on ${bg}: ${contrast(fg, bg).toFixed(2)}`);
+test('every text colour is readable on its background (WCAG AA) in both palettes', () => {
+  for (const role of ['student', 'parent', 'teacher', 'admin', null] as const) {
+    applyPalette(role);
+    const pairs: [string, string][] = [
+      [colors.text, colors.bg], [colors.muted, colors.bg], [colors.muted, colors.card], [colors.primary, colors.card],
+      [colors.primary, colors.primarySoft], ['#ffffff', colors.primary], ['#ffffff', colors.danger], ['#ffffff', colors.ok],
+      ...Object.values(tones).map((t): [string, string] => [t.fg, t.bg]),
+    ];
+    for (const [fg, bg] of pairs) assert.ok(contrast(fg, bg) >= 4.5, `${role}: ${fg} on ${bg}: ${contrast(fg, bg).toFixed(2)}`);
+  }
+});
+
+test('students and parents get one palette, staff another', () => {
+  const primary = (role: Parameters<typeof applyPalette>[0]) => (applyPalette(role), [colors.primary, tones.primary.bg]);
+  assert.deepEqual(primary('parent'), primary('student'));
+  assert.deepEqual(primary('teacher'), primary('admin'));
+  assert.notDeepEqual(primary('student'), primary('admin'));
+});
+
+test('the week strip runs Monday to Saturday, and Sunday looks ahead', () => {
+  const wed = weekDays(new Date(2026, 11, 23));
+  assert.deepEqual(wed.days.map((d) => d.date), [21, 22, 23, 24, 25, 26]);
+  assert.equal(wed.today, 3);
+  const sun = weekDays(new Date(2026, 11, 27));
+  assert.deepEqual(sun.days.map((d) => d.date), [28, 29, 30, 31, 1, 2]);
+  assert.equal(sun.today, 1);
 });
 
 test('dates read naturally and survive a round trip in local time', () => {

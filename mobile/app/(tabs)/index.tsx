@@ -3,11 +3,11 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { api } from '../../src/client';
-import { todayPeriods } from '../../src/format';
+import { formatDate, todayPeriods, weekDays } from '../../src/format';
 import { ChildSwitcher, useHeader, usePortal } from '../../src/portal';
 import { queryClient } from '../../src/query';
 import { useSession } from '../../src/session';
-import { Avatar, Badge, Button, Card, colors, Empty, Loading, Notice, pkr, Ring, Screen, Stat, styles, Text } from '../../src/ui';
+import { Avatar, Button, Card, colors, DayStrip, Empty, Feature, Loading, Notice, pkr, Ring, Screen, Stat, styles, Text, Timeline } from '../../src/ui';
 
 export default function Home() {
   const { role, bootstrap, campusId, setCampusId } = useSession();
@@ -36,6 +36,13 @@ export default function Home() {
 
       {role === 'admin' && data?.kpis ? (
         <>
+          <Feature
+            label="Needs you today"
+            title={data.kpis.pendingApprovalsCount === 1 ? '1 approval' : `${data.kpis.pendingApprovalsCount} approvals`}
+            detail={data.kpis.pendingApprovalsCount ? 'Waiting for your decision' : 'Nothing is waiting'}
+            icon="checkmark-done-outline"
+            onPress={() => router.navigate('/approvals')}
+          />
           <Card title={data.campus?.name}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
               <Ring percent={data.kpis.attendanceRate} tone="primary" />
@@ -57,7 +64,6 @@ export default function Home() {
             {data.kpis.totalCollected != null ? <Stat icon="cash-outline" tone="ok" label="Collected" value={pkr(data.kpis.totalCollected)} /> : null}
             {data.kpis.outstandingFees != null ? <Stat icon="hourglass-outline" tone="warn" label="Outstanding" value={pkr(data.kpis.outstandingFees)} /> : null}
             {data.kpis.overdueChallansCount != null ? <Stat icon="alert-circle-outline" tone={data.kpis.overdueChallansCount ? 'danger' : 'neutral'} label="Overdue challans" value={data.kpis.overdueChallansCount} /> : null}
-            <Stat icon="document-text-outline" label="Pending approvals" value={data.kpis.pendingApprovalsCount} onPress={() => router.navigate('/approvals')} />
           </View>
         </>
       ) : null}
@@ -70,8 +76,22 @@ export default function Home() {
 function Family({ student }: { student: any }) {
   const { student: profile, attendanceSummary: attendance, fees, academics } = student;
   const classLabel = [profile.className, profile.sectionName].filter(Boolean).join(' · ');
+  // The homework due soonest that has not been handed in, overdue first.
+  const todo = (academics?.assignments ?? [])
+    .filter((h: any) => !academics.submissions.some((s: any) => s.assignmentId === h.id))
+    .sort((a: any, b: any) => String(a.dueAt).localeCompare(String(b.dueAt)));
+  const next = todo[0];
+  const done = academics?.assignments?.length ? ((academics.assignments.length - todo.length) / academics.assignments.length) * 100 : null;
   return (
     <>
+      <Feature
+        label={next ? `Due ${formatDate(next.dueAt)}` : 'Homework'}
+        title={next ? next.title : 'All caught up'}
+        detail={next ? next.subjectName : 'Nothing is waiting to be handed in.'}
+        icon={next ? 'book-outline' : 'happy-outline'}
+        progress={done}
+        onPress={next ? () => router.push(`/homework/${next.id}`) : undefined}
+      />
       <Card>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <Avatar name={profile.fullName} />
@@ -85,7 +105,7 @@ function Family({ student }: { student: any }) {
         <Stat icon="calendar-outline" tone={attendance.isLowAttendance ? 'danger' : 'ok'} label="Attendance" value={attendance.attendanceRate == null ? '—' : `${attendance.attendanceRate}%`} onPress={() => router.navigate('/attendance')} />
         <Stat icon="wallet-outline" tone={fees.overdueCount ? 'danger' : 'primary'} label="Fees due" value={pkr(fees.pendingBalance)} onPress={() => router.navigate('/fees')} />
       </View>
-      <Schedule periods={todayPeriods<any>(academics?.timetable ?? [])} detail={(t) => t.classroomCode} />
+      <Schedule entries={academics?.timetable ?? []} detail={(t) => t.classroomCode} />
       <Card title="Student ID">
         <View style={{ alignItems: 'center', gap: 10 }} accessible accessibilityLabel="Student ID QR code">
           <QRCode value={profile.qrPayload} size={140} color={colors.text} />
@@ -100,27 +120,27 @@ function Teacher({ data }: { data: any }) {
   const periods = todayPeriods<any>(data.timetable);
   return (
     <>
-      <View style={styles.wrap}>
-        <Stat icon="time-outline" label="Classes today" value={periods.length} />
-        <Stat icon="create-outline" tone={data.ungradedSubmissionsCount ? 'warn' : 'ok'} label="To be graded" value={data.ungradedSubmissionsCount ?? 0} onPress={() => router.navigate('/classes')} />
-      </View>
+      <Feature
+        label="Today"
+        title={periods.length === 1 ? '1 class' : `${periods.length} classes`}
+        detail={data.ungradedSubmissionsCount ? `${data.ungradedSubmissionsCount} ${data.ungradedSubmissionsCount === 1 ? 'submission' : 'submissions'} to grade` : 'Nothing waiting to be graded'}
+        icon="easel-outline"
+        onPress={() => router.navigate('/classes')}
+      />
       <Button title="Take attendance" icon="checkmark-circle-outline" onPress={() => router.navigate('/classes')} />
-      <Schedule periods={periods} detail={(t) => `${t.className} ${t.sectionName}`} />
+      <Schedule entries={data.timetable} detail={(t) => `${t.className} ${t.sectionName}`} />
     </>
   );
 }
 
-function Schedule({ periods, detail }: { periods: any[]; detail: (t: any) => string | undefined }) {
+function Schedule({ entries, detail }: { entries: any[]; detail: (t: any) => string | undefined }) {
+  const [day, setDay] = useState(() => weekDays().today);
+  const periods = todayPeriods<any>(entries.map((t) => ({ ...t, dayOfWeek: t.dayOfWeek === day ? new Date().getDay() : -1 })));
   return (
-    <Card title="Today">
-      {periods.length === 0 ? <Text style={styles.muted}>No classes today.</Text> : null}
-      {periods.map((t) => (
-        <View key={t.id} style={styles.row}>
-          <Badge status={String(t.periodCode)} tone="primary" />
-          <Text style={[styles.text, { flex: 1 }]}>{t.subjectName}</Text>
-          <Text style={styles.muted}>{detail(t)}</Text>
-        </View>
-      ))}
-    </Card>
+    <>
+      <Text style={styles.section} accessibilityRole="header">Class schedule</Text>
+      <DayStrip day={day} onChange={setDay} />
+      <Timeline periods={periods} detail={detail} />
+    </>
   );
 }
