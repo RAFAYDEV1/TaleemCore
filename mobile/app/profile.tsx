@@ -54,7 +54,7 @@ export default function Profile() {
   }
 
   const confirmSignOut = () =>
-    confirm('Sign out?', 'Saved data on this phone will be cleared.', 'Sign out', () => void signOut(), true);
+    confirm('Sign out?', 'Saved data on this phone will be cleared.', 'Sign out', () => void signOut(), true, 'log-out-outline');
 
   return (
     <Page>

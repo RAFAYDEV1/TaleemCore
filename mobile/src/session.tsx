@@ -11,6 +11,7 @@ import { queryClient } from './query';
 import { can, roleGroup, versionLessThan } from './rules';
 import { Button, Message, Splash } from './ui';
 import SignIn from './SignIn';
+import { applyPalette } from './theme';
 import { ChangePassword, VerifyEmail } from './Gates';
 
 type Session = {
@@ -31,7 +32,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   useEffect(() => onAuthStateChanged(auth, setUser), []);
   if (user === undefined) return <Splash />;
-  return user ? <SignedIn key={user.uid} uid={user.uid}>{children}</SignedIn> : <SignIn />;
+  if (user) return <SignedIn key={user.uid} uid={user.uid}>{children}</SignedIn>;
+  applyPalette(null);
+  return <SignIn />;
 }
 
 function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
@@ -85,6 +88,8 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
       </Message>
     );
   }
+  // During render, so the screens below are drawn in the right colours the first time.
+  applyPalette(role);
   return (
     <Context.Provider
       value={{

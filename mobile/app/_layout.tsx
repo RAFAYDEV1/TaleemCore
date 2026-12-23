@@ -19,7 +19,7 @@ export default function RootLayout() {
       <ToastProvider>
         <SessionProvider>
           {Notifications ? <OpenFromPush /> : null}
-          <Stack screenOptions={{ headerStyle: { backgroundColor: colors.card }, headerTintColor: colors.primary, headerTitleStyle: { fontFamily: fonts.semibold, fontSize: 18, color: colors.text }, headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal', animation: 'slide_from_right' }}>
+          <Stack screenOptions={() => ({ headerStyle: { backgroundColor: colors.bg }, headerTintColor: colors.primary, headerTitleStyle: { fontFamily: fonts.semibold, fontSize: 18, color: colors.text }, headerShadowVisible: false, headerBackButtonDisplayMode: 'minimal', animation: 'slide_from_right' })}>
             <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Home' }} />
             <Stack.Screen name="profile" options={{ title: 'Profile' }} />
             <Stack.Screen name="pay" options={{ title: 'Pay fee' }} />

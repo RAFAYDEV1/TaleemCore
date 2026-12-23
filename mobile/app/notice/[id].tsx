@@ -27,7 +27,7 @@ export default function NoticeDetail() {
           <Text style={[styles.text, { fontSize: 15, lineHeight: 24 }]} selectable>{notice.message}</Text>
         </Card>
       ) : query.isLoading ? (
-        <Loading cards={1} />
+        <Loading rows={0} />
       ) : (
         <Empty text="This notice is no longer available." />
       )}
