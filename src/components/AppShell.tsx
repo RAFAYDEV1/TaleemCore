@@ -495,6 +495,7 @@ export const AppShell: React.FC<{ children: React.ReactNode; onCreateSchool: () 
                           setSelectedStudentId(null);
                           setActiveModule(item.id);
                           setMobileMenuOpen(false);
+                          window.scrollTo(0, 0);
                         }}
                         className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-sm font-medium transition-colors cursor-pointer ${
                           active
