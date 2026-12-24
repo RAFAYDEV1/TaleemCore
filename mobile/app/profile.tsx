@@ -3,6 +3,7 @@ import Constants from 'expo-constants';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { useState } from 'react';
 import { View } from 'react-native';
+import { ChangeLocation } from '../src/attendance';
 import { signOut } from '../src/client';
 import { auth } from '../src/firebase';
 import { formatDate } from '../src/format';
@@ -101,6 +102,8 @@ export default function Profile() {
       <Card title={organization?.name} right={organization?.logoUrl ? <Avatar name={organization.name} size={40} image={organization.logoUrl} /> : null}>
         <Text style={styles.muted}>{campus ? campus.name : 'School'}</Text>
       </Card>
+
+      <ChangeLocation />
 
       <Card title="Security">
         <Button title="Change password" kind="soft" icon="key-outline" onPress={resetPassword} />

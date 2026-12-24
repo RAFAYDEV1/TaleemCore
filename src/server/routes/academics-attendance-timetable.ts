@@ -610,6 +610,9 @@ academicsAttendanceTimetableRouter.post(
   },
 );
 
+const pkClock = (at?: Date | null) =>
+  at ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at) : null;
+
 academicsAttendanceTimetableRouter.get(
   '/attendance/staff',
   requirePermission('attendance.view'),
@@ -653,6 +656,8 @@ academicsAttendanceTimetableRouter.get(
           lateMinutes: markedMap[e.id]?.lateMinutes || 0,
           source: markedMap[e.id]?.source || 'manual',
           remarks: markedMap[e.id]?.remarks || '',
+          checkIn: pkClock(markedMap[e.id]?.checkInAt),
+          checkOut: pkClock(markedMap[e.id]?.checkOutAt),
         })),
       });
     } catch (err) {
@@ -678,6 +683,14 @@ academicsAttendanceTimetableRouter.post(
         ? await db.select({ id: employees.id }).from(employees).where(and(eq(employees.campusId, ctx.activeCampusId), inArray(employees.id, ids)))
         : [];
       if (staff.length !== ids.length) throw new Refused(400, 'Some staff members are not on this campus. Reload the register.');
+      const existing = ids.length
+        ? await db.select().from(staffAttendance).where(and(eq(staffAttendance.attendanceDate, date), inArray(staffAttendance.employeeId, ids)))
+        : [];
+      const unexplained = entries.some((e) => {
+        const row = existing.find((r) => r.employeeId === e.employeeId);
+        return row?.checkInAt && row.status !== e.status && !String(e.remarks ?? '').trim();
+      });
+      if (unexplained) throw new Refused(400, 'Give a reason for changing a day the person checked in.');
       await db.transaction(async (tx) => {
         for (const item of entries) {
           await tx

@@ -1,9 +1,28 @@
 import { View } from 'react-native';
+import { AttendanceHistory, CheckInCard, useMyAttendance } from '../../src/attendance';
 import { formatDate } from '../../src/format';
 import { useHeader, ChildSwitcher, usePortal } from '../../src/portal';
+import { useSession } from '../../src/session';
 import { Badge, Card, Empty, Loading, Notice, Ring, Screen, Stat, styles, Text } from '../../src/ui';
 
 export default function Attendance() {
+  const { role } = useSession();
+  return role === 'student' || role === 'parent' ? <StudentAttendance /> : <StaffAttendance />;
+}
+
+function StaffAttendance() {
+  const header = useHeader();
+  const query = useMyAttendance();
+  return (
+    <Screen {...header} query={query} title="Attendance" subtitle="Your check-ins">
+      {query.isLoading ? <Loading /> : null}
+      <CheckInCard />
+      {query.data?.linked ? <AttendanceHistory days={query.data.days} /> : null}
+    </Screen>
+  );
+}
+
+function StudentAttendance() {
   const header = useHeader();
   const { query, data, student } = usePortal();
   const summary = student?.attendanceSummary;

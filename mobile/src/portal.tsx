@@ -10,7 +10,7 @@ import { Button, Card, styles } from './ui';
 export function usePortal() {
   const { uid, role, campusId, childId, setChildId } = useSession();
   const path = role === 'parent' ? `/mobile/parent${childId ? `?studentId=${childId}` : ''}` : `/mobile/${role}`;
-  const query = useQuery({ queryKey: [uid, 'portal', path, campusId], queryFn: () => api(path, { campusId }) });
+  const query = useQuery({ queryKey: [uid, 'portal', path, campusId], queryFn: () => api(path, { campusId }), enabled: role !== 'staff' });
   // The picked child was unlinked from this parent: go back to the first one.
   const denied = query.error instanceof ApiError && query.error.status === 403;
   useEffect(() => {

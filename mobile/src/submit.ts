@@ -6,7 +6,7 @@ import { queryClient } from './query';
 export function useSubmit() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function submit(path: string, body: object, method: 'POST' | 'PATCH' = 'POST') {
+  async function submit(path: string, body: object, method: 'POST' | 'PATCH' | 'PUT' = 'POST') {
     setBusy(true);
     setError('');
     try {

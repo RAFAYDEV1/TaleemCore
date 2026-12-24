@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError, createApi } from '../src/api.ts';
 import { createOutbox, mergeRegister } from '../src/outbox.ts';
-import { can, roleGroup, versionLessThan } from '../src/rules.ts';
+import { can, checksIn, roleGroup, versionLessThan } from '../src/rules.ts';
 
 const response = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers });
@@ -89,7 +89,9 @@ test('permissions, role groups and version gate', () => {
   assert.equal(can(['accounting.manage'], 'attendance.approve'), false);
   assert.equal(roleGroup('principal'), 'admin');
   assert.equal(roleGroup('parent'), 'parent');
-  assert.equal(roleGroup('librarian'), null);
+  assert.equal(roleGroup('librarian'), 'staff');
+  assert.equal(roleGroup('visitor'), null);
+  assert.deepEqual(['teacher', 'principal', 'librarian', 'school_admin', 'campus_admin', 'parent'].map(checksIn), [true, true, true, false, false, false]);
   assert.equal(versionLessThan('1.0.0', '1.2'), true);
   assert.equal(versionLessThan('1.10.0', '1.9.0'), false);
   assert.equal(versionLessThan('2.0.0', '2.0.0'), false);

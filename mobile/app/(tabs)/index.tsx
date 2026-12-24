@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
+import { CheckInCard, LocationPrompt, useMyAttendance } from '../../src/attendance';
 import { api } from '../../src/client';
 import { formatDate, todayPeriods, weekDays } from '../../src/format';
 import { ChildSwitcher, useHeader, usePortal } from '../../src/portal';
@@ -14,6 +15,7 @@ export default function Home() {
   const { query, data, student } = usePortal();
   const header = useHeader();
   const [error, setError] = useState('');
+  const attendance = useMyAttendance();
   const family = role === 'student' || role === 'parent';
 
   async function switchCampus(id: string) {
@@ -28,9 +30,11 @@ export default function Home() {
   }
 
   return (
-    <Screen {...header} query={query} image={bootstrap.organization?.logoUrl} title={`Hello, ${bootstrap.user.fullName.split(' ')[0]}`} subtitle={bootstrap.organization?.name}>
+    <Screen {...header} query={role === 'staff' ? attendance : query} image={bootstrap.organization?.logoUrl} title={`Hello, ${bootstrap.user.fullName.split(' ')[0]}`} subtitle={bootstrap.organization?.name}>
       <ChildSwitcher />
       {query.isLoading ? <Loading /> : null}
+      <LocationPrompt />
+      <CheckInCard />
       {student ? <Family student={student} /> : data && family ? <Empty icon="person-outline" title="No student yet" text="No student is linked to this account." /> : null}
       {role === 'teacher' && data ? <Teacher data={data} /> : null}
 
