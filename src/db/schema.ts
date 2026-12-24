@@ -29,6 +29,8 @@ export interface SchoolSettingsConfig {
   kioskAllowStaffCheckIn?: boolean;
   biometricSyncMode?: 'manual' | 'qr_kiosk' | 'csv_import';
   autoNotifyAbsentParents?: boolean;
+  /** Where staff must be to check in, by campus id. `since` is when it was first set. */
+  campusLocations?: Record<string, { latitude: number; longitude: number; radius: number; since: string }>;
   feeDueDay: number;
   lateFeeGraceDays: number;
   lateFeeType: 'fixed' | 'percentage';

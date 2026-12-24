@@ -498,7 +498,7 @@ const AttendanceScreen: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <th className="py-2.5 px-4">Emp Code</th><th className="py-2.5 px-4">Staff Member</th><th className="py-2.5 px-4">Designation</th><th className="py-2.5 px-4">Status</th><th className="py-2.5 px-4">Late (mins)</th>
+                <th className="py-2.5 px-4">Emp Code</th><th className="py-2.5 px-4">Staff Member</th><th className="py-2.5 px-4">Designation</th><th className="py-2.5 px-4">Status</th><th className="py-2.5 px-4">Late (mins)</th><th className="py-2.5 px-4">Check in</th><th className="py-2.5 px-4">Check out</th><th className="py-2.5 px-4">Reason for change</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -515,10 +515,23 @@ const AttendanceScreen: React.FC = () => {
                       className="border border-slate-200 rounded px-2 py-1"
                     >
                       {r.status === 'unmarked' && <option value="unmarked">Not marked</option>}
-                      <option value="present">Present</option><option value="late">Late</option><option value="absent">Absent</option><option value="leave">Leave</option>
+                      <option value="present">Present</option><option value="late">Late</option><option value="half_day">Half day</option><option value="absent">Absent</option><option value="leave">Leave</option>
                     </select>
                   </td>
                   <td className="py-2.5 px-4 font-mono">{r.lateMinutes}</td>
+                  <td className="py-2.5 px-4 font-mono">{r.checkIn ?? '—'}</td>
+                  <td className="py-2.5 px-4 font-mono">{r.checkOut ?? '—'}</td>
+                  <td className="py-2.5 px-4">
+                    {r.checkIn && (
+                      <input
+                        aria-label={`Reason for changing ${r.fullName}`}
+                        disabled={!canMarkStaff}
+                        value={r.remarks}
+                        onChange={(e) => setStaffRoster((prev) => prev.map((x, i) => (i === idx ? { ...x, remarks: e.target.value } : x)))}
+                        className="border border-slate-200 rounded px-2 py-1 w-full"
+                      />
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

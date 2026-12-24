@@ -2,15 +2,16 @@ import { TopTabs } from 'expo-router/js-top-tabs';
 import { useInbox } from '../../src/portal';
 import { useSession } from '../../src/session';
 import { TabBar, TabItem } from '../../src/TabBar';
+import { checksIn } from '../../src/rules';
 
 export default function TabsLayout() {
-  const { role } = useSession();
+  const { role, bootstrap } = useSession();
   const unread: number | undefined = useInbox().data?.unreadCount;
   const family = role === 'student' || role === 'parent';
   // One tab set for everyone; screens the role has no use for are blocked, so swiping skips them.
   const tabs: (TabItem & { visible: boolean })[] = [
     { name: 'index', title: 'Home', icon: 'home', visible: true },
-    { name: 'attendance', title: 'Attendance', icon: 'calendar', visible: family },
+    { name: 'attendance', title: 'Attendance', icon: 'calendar', visible: family || checksIn(bootstrap.user.effectiveRole) },
     { name: 'fees', title: 'Fees', icon: 'wallet', visible: family },
     { name: 'academics', title: 'Academics', icon: 'book', visible: family },
     { name: 'classes', title: 'Classes', icon: 'checkmark-circle', visible: role === 'teacher' },

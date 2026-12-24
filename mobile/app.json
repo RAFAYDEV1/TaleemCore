@@ -27,6 +27,12 @@
       "expo-router",
       "expo-status-bar",
       "expo-notifications",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "TaleemCore uses your location to check you in and out at school."
+        }
+      ],
       "expo-font",
       "@react-native-community/datetimepicker",
       [

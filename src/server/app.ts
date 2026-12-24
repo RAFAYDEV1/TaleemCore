@@ -15,6 +15,7 @@ import { operationsPortalsSettingsRouter } from './routes/operations-portals-set
 import { usersAccessRouter } from './routes/users-access.ts';
 import { onboard } from './routes/onboarding.ts';
 import { mobilePortalRouter } from './routes/mobile-portal.ts';
+import { staffCheckinRouter } from './routes/staff-checkin.ts';
 import { dispatchPendingPushes } from './push.ts';
 
 
@@ -64,6 +65,7 @@ export function createApp() {
   api.use(feesAccountingPayrollRouter);
   api.use(operationsPortalsSettingsRouter);
   api.use(mobilePortalRouter);
+  api.use(staffCheckinRouter);
   api.use(usersAccessRouter);
 
   app.use('/api', api);

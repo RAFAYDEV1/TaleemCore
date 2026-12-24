@@ -21,8 +21,8 @@ export const tones: Record<Tone | 'primary', { fg: string; bg: string }> = {
  * Switches the colourway. Call before the screens that use it render: `colors` is read at render time,
  * so only the neutral colours may go into a StyleSheet.
  */
-export function applyPalette(role: 'student' | 'parent' | 'teacher' | 'admin' | null) {
-  Object.assign(colors, role === 'teacher' || role === 'admin' ? staff : family);
+export function applyPalette(role: 'student' | 'parent' | 'teacher' | 'admin' | 'staff' | null) {
+  Object.assign(colors, role === 'student' || role === 'parent' ? family : staff);
   Object.assign(tones.primary, { fg: colors.ink, bg: colors.primarySoft });
 }
 

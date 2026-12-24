@@ -62,16 +62,22 @@ export async function familyNotices(tx: Tx | typeof db, studentIds: string[], no
   if (rows.length) await tx.insert(notifications).values(rows);
 }
 
-/** Working days inside the leave, holidays left out. */
-async function leaveDays(tx: Tx, leave: LeaveRow): Promise<string[]> {
-  const [org] = await tx.select({ settings: organizations.settings }).from(organizations).where(eq(organizations.id, leave.organizationId)).limit(1);
-  const years = await tx.select({ events: academicYears.calendarEvents }).from(academicYears).where(eq(academicYears.organizationId, leave.organizationId));
+/** Whether a YYYY-MM-DD date is a school day: a working weekday that is not a holiday. */
+export async function workingDayTest(tx: Pick<Tx, 'select'>, organizationId: string) {
+  const [org] = await tx.select({ settings: organizations.settings }).from(organizations).where(eq(organizations.id, organizationId)).limit(1);
+  const years = await tx.select({ events: academicYears.calendarEvents }).from(academicYears).where(eq(academicYears.organizationId, organizationId));
   const holidays = years.flatMap((y) => y.events).filter((e) => e.isHoliday);
   const working = org?.settings.workingDays ?? [1, 2, 3, 4, 5, 6];
+  return (day: string) => working.includes(new Date(day).getUTCDay()) && !holidays.some((h) => h.startDate <= day && day <= h.endDate);
+}
+
+/** Working days inside the leave, holidays left out. */
+async function leaveDays(tx: Tx, leave: LeaveRow): Promise<string[]> {
+  const isWorking = await workingDayTest(tx, leave.organizationId);
   const days: string[] = [];
   for (let t = Date.parse(leave.startDate); t <= Date.parse(leave.endDate); t += 86_400_000) {
     const day = new Date(t).toISOString().slice(0, 10);
-    if (working.includes(new Date(t).getUTCDay()) && !holidays.some((h) => h.startDate <= day && day <= h.endDate)) days.push(day);
+    if (isWorking(day)) days.push(day);
   }
   return days;
 }

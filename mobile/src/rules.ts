@@ -4,11 +4,18 @@ export function can(permissions: string[], required: string): boolean {
   return permissions.includes(`${required.split('.')[0]}.*`);
 }
 
-export type RoleGroup = 'student' | 'parent' | 'teacher' | 'admin';
+export type RoleGroup = 'student' | 'parent' | 'teacher' | 'admin' | 'staff';
 
 export function roleGroup(role: string): RoleGroup | null {
   if (role === 'student' || role === 'parent' || role === 'teacher') return role;
-  return ['super_admin', 'school_admin', 'campus_admin', 'principal', 'accountant'].includes(role) ? 'admin' : null;
+  if (['super_admin', 'school_admin', 'campus_admin', 'principal', 'accountant'].includes(role)) return 'admin';
+  return ['hr_manager', 'librarian', 'transport_manager'].includes(role) ? 'staff' : null;
+}
+
+/** Everyone who works at the school checks in, except the admins who run the system. */
+export function checksIn(role: string): boolean {
+  const group = roleGroup(role);
+  return group !== null && group !== 'student' && group !== 'parent' && !['super_admin', 'school_admin', 'campus_admin'].includes(role);
 }
 
 export function versionLessThan(current: string, minimum: string): boolean {
