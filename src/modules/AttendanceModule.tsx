@@ -559,7 +559,7 @@ const AttendanceScreen: React.FC = () => {
             <form onSubmit={handleKioskCheckIn} className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Attendance Date (empty = today)</label>
+                  <label className="block font-medium text-slate-700 mb-1">Date (students; empty = today)</label>
                   <input
                     type="date"
                     value={kioskDate}
@@ -568,7 +568,7 @@ const AttendanceScreen: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Scan Time (HH:MM)</label>
+                  <label className="block font-medium text-slate-700 mb-1">Scan Time (students)</label>
                   <input
                     type="time"
                     value={kioskTime}

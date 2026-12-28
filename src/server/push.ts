@@ -91,21 +91,31 @@ async function homeworkRecipients(n: typeof notifications.$inferSelect): Promise
   return stillActive(ids);
 }
 
-/** Claims every unsent, recent notification (so each goes out once) and pushes it. Never throws. */
+async function pushNotice(n: typeof notifications.$inferSelect) {
+  const to = n.recipientProfileId ? await stillActive([n.recipientProfileId]) : n.eventCode === 'HOMEWORK_NOTICE' ? await homeworkRecipients(n) : await broadcastRecipients(n);
+  await sendPushToProfiles(to, { title: n.title, body: n.message, data: { notificationId: n.id, eventCode: n.eventCode } });
+}
+
+/**
+ * Claims unsent, recent notifications (so each goes out once) and pushes them. Never throws.
+ * Claimed a batch at a time: if the function is cut off, the rest stay unsent for the next request.
+ */
 export async function dispatchPendingPushes(): Promise<void> {
   try {
-    const claimed = await db
-      .update(notifications)
-      .set({ pushedAt: new Date() })
-      .where(and(
-        isNull(notifications.pushedAt),
-        gt(notifications.createdAt, new Date(Date.now() - 86_400_000)),
-        or(isNotNull(notifications.recipientProfileId), inArray(notifications.eventCode, [...BROADCAST_EVENTS, 'HOMEWORK_NOTICE'])),
-      ))
-      .returning();
-    for (const n of claimed) {
-      const to = n.recipientProfileId ? await stillActive([n.recipientProfileId]) : n.eventCode === 'HOMEWORK_NOTICE' ? await homeworkRecipients(n) : await broadcastRecipients(n);
-      await sendPushToProfiles(to, { title: n.title, body: n.message, data: { notificationId: n.id, eventCode: n.eventCode } });
+    for (;;) {
+      const next = db
+        .select({ id: notifications.id })
+        .from(notifications)
+        .where(and(
+          isNull(notifications.pushedAt),
+          gt(notifications.createdAt, new Date(Date.now() - 86_400_000)),
+          or(isNotNull(notifications.recipientProfileId), inArray(notifications.eventCode, [...BROADCAST_EVENTS, 'HOMEWORK_NOTICE'])),
+        ))
+        .limit(100)
+        .for('update', { skipLocked: true });
+      const claimed = await db.update(notifications).set({ pushedAt: new Date() }).where(inArray(notifications.id, next)).returning();
+      if (!claimed.length) return;
+      for (let i = 0; i < claimed.length; i += 10) await Promise.all(claimed.slice(i, i + 10).map(pushNotice));
     }
   } catch (err) {
     console.error('Push dispatch failed:', err);

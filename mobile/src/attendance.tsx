@@ -86,7 +86,7 @@ export function CheckInCard() {
               ? 'No school today.'
               : 'Check in when you are at school.'}
       </Text>
-      {data.locationSet && data.working && !checkedIn && (!today || today.status === 'pending' || today.status === 'absent') ? (
+      {data.locationSet && data.working && !checkedIn && today?.status !== 'leave' ? (
         <Button title={busy ? 'Finding you…' : 'Check in'} icon="log-in-outline" disabled={busy} onPress={() => send('/mobile/check-in', 'POST', 'Checked in', toast)} />
       ) : null}
       {data.locationSet && checkedIn && !out ? (

@@ -118,6 +118,18 @@ const FeesScreen: React.FC = () => {
     }
   }, [apiFetch]);
 
+  const handleReversePayment = async (p: any) => {
+    const reason = window.prompt(`Reverse receipt ${p.receiptNumber} (${formatPKR(p.amount)})? The challan becomes owed again. Give the reason:`)?.trim();
+    if (!reason) return;
+    try {
+      await apiFetch(`/api/fees/payments/${p.id}/reverse`, { method: 'POST', body: JSON.stringify({ reason }) });
+      notify('Payment reversed.');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+
   const load = useCallback(async () => {
     try {
       const [res, gw] = await Promise.all([
@@ -244,7 +256,7 @@ const FeesScreen: React.FC = () => {
       notify(
         `Generated ${res.generated} fee challan${res.generated === 1 ? '' : 's'}${
           res.skipped > 0 ? ` (${res.skipped} already billed skipped)` : ''
-        }.`,
+        }.${res.smsSkipped > 0 ? ` ${res.smsSkipped} SMS were NOT sent: too many for one go.` : ''}`,
       );
       // Reset first: load() then picks the default fee structure again.
       resetGenForm();
@@ -406,7 +418,7 @@ const FeesScreen: React.FC = () => {
         body: JSON.stringify({ asOfDate: lateAsOfDate }),
       });
       if (res.appliedCount > 0) {
-        notify(`Applied surcharges to ${res.appliedCount} overdue challan(s) totaling ${formatPKR(res.totalSurcharge)} and dispatched Fee Notifications.`);
+        notify(`Applied surcharges to ${res.appliedCount} overdue challan(s) totaling ${formatPKR(res.totalSurcharge)} and dispatched Fee Notifications.${res.smsSkipped > 0 ? ` ${res.smsSkipped} SMS were NOT sent: too many for one go.` : ''}`);
       } else {
         notify('No eligible overdue challans found for the selected as-of date.', 'info');
       }
@@ -1164,6 +1176,11 @@ const FeesScreen: React.FC = () => {
                     {p.status === 'verified' && (
                       <button onClick={() => setPrintReceipt(p)} className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-200 rounded cursor-pointer">
                         <Receipt className="w-3.5 h-3.5" /> Receipt
+                      </button>
+                    )}
+                    {p.status === 'verified' && can('fees.manage') && (
+                      <button onClick={() => handleReversePayment(p)} className="ml-2 px-2.5 py-1 border border-rose-200 text-rose-800 rounded cursor-pointer">
+                        Reverse
                       </button>
                     )}
                   </td>

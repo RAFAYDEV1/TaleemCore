@@ -153,6 +153,13 @@ export async function checkCorrection(tx: Tx | typeof db, organizationId: string
   if (!(marks >= 0 && marks <= Number(row.total))) throw new Refused(400, `Marks must be between 0 and ${Number(row.total)}.`);
 }
 
+/** The person who raised a voucher cannot be the one to approve it; the school admin, who has nobody above, can. */
+export function refuseOwnVoucher(ctx: ErpUserContext, voucher: { createdBy: string | null }) {
+  if (voucher.createdBy === ctx.profileId && !['super_admin', 'school_admin'].includes(ctx.effectiveRole)) {
+    throw new Refused(403, 'You raised this voucher, so someone else has to approve it.');
+  }
+}
+
 /** Approves or rejects one item. Every approval screen (web and mobile) goes through here, so they cannot disagree. */
 export async function decide(ctx: ErpUserContext, queue: QueueType, id: string, decision: 'approved' | 'rejected', note: string | null) {
   if (!canDecide(ctx, queue)) throw new Refused(403, `Forbidden: Missing permission (${PERMISSION[queue]})`);
@@ -213,6 +220,7 @@ export async function decide(ctx: ErpUserContext, queue: QueueType, id: string, 
       people.push(c.requestedBy);
     } else if (queue === 'expense') {
       const e = locked as unknown as typeof expenses.$inferSelect;
+      if (decision === 'approved') refuseOwnVoucher(ctx, e);
       [item] = await tx.update(expenses).set({ status: decision, approvedBy: ctx.profileId }).where(eq(expenses.id, id)).returning();
       title = `Expense Voucher ${verb}`;
       message = `${e.title} (PKR ${Number(e.amount).toLocaleString()}) was ${decision} by ${ctx.fullName}.${noteText}`;

@@ -10,6 +10,7 @@ import { exportReportCardPdf, computeAttendanceSummaryFromLogs } from '../lib/re
 import { authFetch } from '../lib/firebase';
 import { UsersAccess } from '../components/UsersAccess';
 import { useFormState } from '../lib/useFormState';
+import { attendedDays } from '../lib/attendanceRate';
 
 // ============================================================================
 // PARENT PORTAL (STRICTLY SCOPED TO LINKED CHILDREN)
@@ -58,7 +59,7 @@ export const ParentPortalModule: React.FC = () => {
   // A real school has no live payment provider yet, so online payment is demo-only.
   const online = Boolean(bootstrap?.organization?.isDemo);
   const active = data.children[childIdx] || data.children[0];
-  const presentDays = active.attendance.filter((a: any) => a.status === 'present' || a.status === 'late').length;
+  const presentDays = attendedDays(active.attendance);
   const attRate = active.attendance.length ? `${Math.round((presentDays / active.attendance.length) * 100)}%` : '—';
   const unpaidBal = active.invoices.reduce((s: number, i: any) => s + amountDue(i), 0);
 
@@ -929,7 +930,7 @@ export const CommunicationsModule: React.FC = () => {
       notify(
         `SMS dispatched to ${res.sentCount} recipient${res.sentCount === 1 ? '' : 's'} via ${res.providerMode} mode${
           res.failedCount > 0 ? ` (${res.failedCount} failed)` : ''
-        }.`,
+        }${res.skippedCount > 0 ? `. ${res.skippedCount} were NOT sent: the list was too long for one go` : ''}.`,
       );
       resetSmsForm();
       await load();

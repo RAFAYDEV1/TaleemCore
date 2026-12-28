@@ -35,10 +35,13 @@ import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
 import { canDecide } from '../approvals.ts';
 import { auditScope } from '../audit.ts';
 import { invoiceView, onlinePaymentsLive } from '../invoices.ts';
+import { studentRecords } from '../studentRecords.ts';
 import { resolveGatewayFlags } from '../paymentGateways.ts';
 import { announcementsFor, loadNotifications, markNotificationsRead, notificationFeed } from '../notifications.ts';
 import { teacherSections } from '../scope.ts';
 import { todayPK } from '../../lib/today.ts';
+import { attendanceRate, attendedDays } from '../../lib/attendanceRate.ts';
+import { attendedSql } from '../attendanceSql.ts';
 
 export const mobilePortalRouter = Router();
 
@@ -64,19 +67,9 @@ type ErpContext = NonNullable<ErpRequest['ctx']>;
 /** The student payload shared by the student and parent portals. Callers check access to `targetStudentId` first. */
 async function buildStudentPortal(ctx: ErpContext, targetStudentId: string, viewAs: 'student' | 'parent' = 'student') {
   const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
-  const [student] = await db
-    .select()
-    .from(students)
-    .where(and(eq(students.id, targetStudentId), eq(students.organizationId, ctx.organizationId)))
-    .limit(1);
-
-  if (!student) return null;
-
-  const [enr] = await db
-    .select()
-    .from(studentEnrollments)
-    .where(and(eq(studentEnrollments.studentId, student.id), eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId)))
-    .limit(1);
+  const [record] = await studentRecords(ctx, [targetStudentId]);
+  if (!record) return null;
+  const { student, enrollment: enr, attendance: att } = record;
 
   const [cls] = enr
     ? await db.select().from(classes).where(eq(classes.id, enr.classId)).limit(1)
@@ -85,58 +78,22 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string, view
     ? await db.select().from(sections).where(eq(sections.id, enr.sectionId)).limit(1)
     : [null];
 
-  const att = await db
-    .select()
-    .from(studentAttendance)
-    // Up to today: approved leave is recorded ahead of time.
-    .where(and(eq(studentAttendance.studentId, student.id), eq(studentAttendance.academicYearId, ctx.activeAcademicYearId), lte(studentAttendance.attendanceDate, todayPK())))
-    .orderBy(desc(studentAttendance.attendanceDate));
-
   const presentDays = att.filter((a) => a.status === 'present' || a.status === 'late').length;
   const lateDays = att.filter((a) => a.status === 'late').length;
   const absentDays = att.filter((a) => a.status === 'absent').length;
-  const attendanceRate = att.length > 0 ? Number(((presentDays / att.length) * 100).toFixed(1)) : null;
+  const rate = attendanceRate(attendedDays(att), att.length);
   const threshold = org?.settings?.attendanceLowThreshold ?? 75;
 
   // A staff preview shows money only to staff who may see fees.
   const own = ctx.linkedStudentId === student.id || ctx.linkedStudentIds.includes(student.id);
   const seesFees = own || hasPermission(ctx.permissions, 'fees.view');
-  const invs = seesFees
-    ? (await db.select().from(invoices).where(eq(invoices.studentId, student.id)).orderBy(desc(invoices.billingMonth))).map(invoiceView(org))
-    : [];
-
-  const pays = await db
-    .select()
-    .from(payments)
-    .where(eq(payments.studentId, student.id))
-    .orderBy(desc(payments.paymentDate))
-    .limit(10);
+  const invs = seesFees ? record.invoices.map(invoiceView(org)) : [];
+  const pays = record.payments.slice(0, 10);
 
   const totalBilled = invs.reduce((s, i) => s + Number(i.totalAmount), 0);
   const totalPaid = invs.reduce((s, i) => s + Number(i.paidAmount), 0);
   const pendingBalance = Math.max(0, totalBilled - totalPaid);
   const unpaidInvoices = invs.filter((i) => i.status !== 'paid' && i.status !== 'void');
-
-  const reports = await db
-    .select({ report: reportCards, exam: examinations })
-    .from(reportCards)
-    .innerJoin(examinations, eq(reportCards.examinationId, examinations.id))
-    .where(eq(reportCards.studentId, student.id));
-
-  const tt = enr
-    ? await db.select().from(timetableEntries).where(and(eq(timetableEntries.sectionId, enr.sectionId), eq(timetableEntries.academicYearId, ctx.activeAcademicYearId)))
-    : [];
-  const hw = enr
-    ? await db.select().from(assignments).where(and(eq(assignments.sectionId, enr.sectionId), eq(assignments.academicYearId, ctx.activeAcademicYearId)))
-    : [];
-  const subs = await db.select().from(assignmentSubmissions).where(eq(assignmentSubmissions.studentId, student.id));
-  const quizList = enr ? await db.select().from(quizzes).where(eq(quizzes.sectionId, enr.sectionId)) : [];
-  const attempts = await db.select().from(quizAttempts).where(eq(quizAttempts.studentId, student.id));
-  const books = await db
-    .select({ issue: bookIssues, book: libraryBooks })
-    .from(bookIssues)
-    .innerJoin(libraryBooks, eq(bookIssues.bookId, libraryBooks.id))
-    .where(eq(bookIssues.studentId, student.id));
 
   // The family's own view even for a staff preview, so the preview shows what the family would see.
   const viewer = { effectiveRole: viewAs, profileId: ctx.profileId, organizationId: ctx.organizationId, linkedStudentId: student.id };
@@ -156,13 +113,13 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string, view
       isRead: false,
     });
   }
-  if (attendanceRate != null && attendanceRate < threshold) {
+  if (rate != null && rate < threshold) {
     liveAlerts.push({
       id: `live-att-low`,
       category: 'attendance_alert',
       severity: 'critical',
       title: 'Low Attendance Alert',
-      message: `Your attendance rate is ${attendanceRate}%, below the school minimum threshold of ${threshold}%.`,
+      message: `Your attendance rate is ${rate}%, below the school minimum threshold of ${threshold}%.`,
       createdAt: new Date().toISOString(),
       isRead: false,
     });
@@ -198,9 +155,9 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string, view
       lateDays,
       absentDays,
       totalDays: att.length,
-      attendanceRate,
+      attendanceRate: rate,
       threshold,
-      isLowAttendance: attendanceRate != null && attendanceRate < threshold,
+      isLowAttendance: rate != null && rate < threshold,
       recentRecords: att.slice(0, 20),
     },
     fees: seesFees && {
@@ -214,14 +171,13 @@ async function buildStudentPortal(ctx: ErpContext, targetStudentId: string, view
       recentPayments: pays,
     },
     academics: {
-      timetable: named(tt),
-      assignments: named(hw),
-      submissions: subs,
-      // Answers stay on the server: it does the grading.
-      quizzes: named(quizList).map((q) => ({ ...q, questions: q.questions.map(({ correctOptionIndex: _answer, ...rest }) => rest) })),
-      quizAttempts: attempts,
-      reportCards: reports,
-      libraryIssues: books,
+      timetable: named(record.timetable),
+      assignments: named(record.assignments),
+      submissions: record.submissions,
+      quizzes: named(record.quizzes),
+      quizAttempts: record.quizAttempts,
+      reportCards: record.reportCards,
+      libraryIssues: record.libraryIssues,
     },
     announcements: orgAnnouncements,
     notifications: [...liveAlerts, ...mappedPersisted],
@@ -547,7 +503,7 @@ mobilePortalRouter.get(
         .from(invoices)
         .where(and(eq(invoices.organizationId, ctx.organizationId), eq(invoices.campusId, ctx.activeCampusId)));
       const [attAgg] = await db
-        .select({ total: count, present: sql<number>`(count(*) filter (where ${studentAttendance.status} in ('present', 'late')))::int` })
+        .select({ total: count, present: attendedSql(studentAttendance.status) })
         .from(studentAttendance)
         .where(and(eq(studentAttendance.organizationId, ctx.organizationId), eq(studentAttendance.campusId, ctx.activeCampusId), lte(studentAttendance.attendanceDate, todayPK())));
 
@@ -633,7 +589,7 @@ mobilePortalRouter.get(
         kpis: {
           activeStudents: stuAgg.active,
           activeTeachers: empAgg.teachers,
-          attendanceRate: attAgg.total > 0 ? Number(((attAgg.present / attAgg.total) * 100).toFixed(1)) : null,
+          attendanceRate: attendanceRate(attAgg.present, attAgg.total),
           totalBilled: seesFees ? totalBilled : null,
           totalCollected: seesFees ? totalCollected : null,
           outstandingFees: seesFees ? Math.max(0, totalBilled - totalCollected) : null,

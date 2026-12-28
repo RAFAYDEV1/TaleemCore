@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { attendanceRate, attendedDays } from './attendanceRate';
 
 export interface ReportCardAttendanceSummary {
   totalDays: number;
@@ -19,7 +20,7 @@ export function computeAttendanceSummaryFromLogs(
   let leaveDays = 0;
   let halfDays = 0;
   for (const r of records) {
-    const st = String(r.status || '').toLowerCase();
+    const st = String(r.status || '');
     if (st === 'present') presentDays++;
     else if (st === 'late') lateDays++;
     else if (st === 'absent') absentDays++;
@@ -27,11 +28,7 @@ export function computeAttendanceSummaryFromLogs(
     else if (st === 'half_day') halfDays++;
   }
   const totalDays = records.length;
-  const attendanceRate =
-    totalDays > 0
-      ? Number((((presentDays + lateDays + halfDays * 0.5) / totalDays) * 100).toFixed(1))
-      : 100;
-  return { totalDays, presentDays, absentDays, lateDays, leaveDays, halfDays, attendanceRate };
+  return { totalDays, presentDays, absentDays, lateDays, leaveDays, halfDays, attendanceRate: attendanceRate(attendedDays(records), totalDays) ?? 100 };
 }
 
 export interface ReportCardGradingRule {

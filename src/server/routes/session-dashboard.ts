@@ -29,6 +29,8 @@ import { announcementsFor, notificationFeed } from '../notifications.ts';
 import { type ErpRequest, SYSTEM_ROLES, clearContextCache, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { passwordStillTemporary } from '../tempPassword.ts';
+import { attendanceRate } from '../../lib/attendanceRate.ts';
+import { attendedSql } from '../attendanceSql.ts';
 
 export const sessionDashboardRouter = Router();
 
@@ -241,7 +243,7 @@ sessionDashboardRouter.get(
         .select({
           attendanceDate: studentAttendance.attendanceDate,
           total: sql<number>`count(*)::int`,
-          present: sql<number>`count(*) filter (where ${studentAttendance.status} in ('present','late'))::int`,
+          present: attendedSql(studentAttendance.status),
           absent: sql<number>`count(*) filter (where ${studentAttendance.status} = 'absent')::int`,
         })
         .from(studentAttendance)
@@ -257,7 +259,7 @@ sessionDashboardRouter.get(
       const q_staffAtt = db
         .select({
           total: sql<number>`count(*)::int`,
-          present: sql<number>`count(*) filter (where ${staffAttendance.status} in ('present','late'))::int`,
+          present: attendedSql(staffAttendance.status),
         })
         .from(staffAttendance)
         .where(
@@ -328,10 +330,10 @@ sessionDashboardRouter.get(
       // Attendance rate
       const stuTotal = stuAtt.reduce((n, d) => n + d.total, 0);
       const presentStu = stuAtt.reduce((n, d) => n + d.present, 0);
-      const studentAttendanceRate = stuTotal > 0 ? Number(((presentStu / stuTotal) * 100).toFixed(1)) : null;
+      const studentAttendanceRate = attendanceRate(presentStu, stuTotal);
 
       const staffTotal = staffAtt[0]?.total ?? 0;
-      const staffAttendanceRate = staffTotal > 0 ? Number((((staffAtt[0]?.present ?? 0) / staffTotal) * 100).toFixed(1)) : null;
+      const staffAttendanceRate = attendanceRate(staffAtt[0]?.present ?? 0, staffTotal);
 
       // Charts
       const enrollmentByClass = allClasses.map((cls) => ({

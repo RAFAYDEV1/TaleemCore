@@ -237,3 +237,20 @@ export async function dispatchSmsNotification(params: DispatchSmsParams): Promis
     error: failureReason,
   };
 }
+
+/**
+ * Sends ten at a time and reports anyone it could not get to before the serverless time limit.
+ * shortcut: no queue, so those are not retried. Add one if schools outgrow about 500 recipients.
+ */
+export async function dispatchSmsInBatches(list: DispatchSmsParams[], budgetMs = 20_000) {
+  const started = Date.now();
+  let sent = 0;
+  let failed = 0;
+  let next = 0;
+  for (; next < list.length && Date.now() - started < budgetMs; next += 10) {
+    const results = await Promise.all(list.slice(next, next + 10).map((p) => dispatchSmsNotification(p).then((r) => r.sent, () => false)));
+    sent += results.filter(Boolean).length;
+    failed += results.filter((ok) => !ok).length;
+  }
+  return { sent, failed, skipped: Math.max(0, list.length - next) };
+}

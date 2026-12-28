@@ -1,7 +1,7 @@
 import express from 'express';
 import compression from 'compression';
 import helmet from 'helmet';
-import { rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import crypto from 'node:crypto';
 import { requireAuth } from '../middleware/auth.ts';
 import { resolveUserContext, resolveDemoGuest } from './rbac.ts';
@@ -17,6 +17,7 @@ import { onboard } from './routes/onboarding.ts';
 import { mobilePortalRouter } from './routes/mobile-portal.ts';
 import { staffCheckinRouter } from './routes/staff-checkin.ts';
 import { dispatchPendingPushes } from './push.ts';
+import { daily } from './routes/cron.ts';
 import { sendFeeReminders } from './feeReminders.ts';
 
 
@@ -32,7 +33,8 @@ export function createApp() {
     res.setHeader('X-Request-Id', (req as any).id);
     next();
   });
-  app.use('/api', rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: true, legacyHeaders: false }));
+  // A whole school shares one network address, so this only stops floods; the per-person limit is below.
+  app.use('/api', rateLimit({ windowMs: 60_000, limit: 3000, standardHeaders: true, legacyHeaders: false }));
   // Small JSON bodies everywhere; only the base64 file-upload route may send up to 15 MB.
   app.use('/api/lms/materials', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '1mb' }));
@@ -42,6 +44,7 @@ export function createApp() {
   });
 
   app.post('/api/session/onboard', requireAuth, onboard);
+  app.get('/api/cron/daily', daily);
 
   // Protected ERP API Router
   const api = express.Router();
@@ -51,6 +54,14 @@ export function createApp() {
       : requireAuth(req, res, () => resolveUserContext(req, res, next)),
   );
 
+  api.use(rateLimit({
+    windowMs: 60_000,
+    limit: 600,
+    standardHeaders: true,
+    legacyHeaders: false,
+    // Demo visitors share one profile, so they are told apart by address.
+    keyGenerator: (req: any) => (req.headers.authorization ? req.ctx.profileId : ipKeyGenerator(req.ip)),
+  }));
   api.use(requireOwnIds);
   // Any write may have created notifications; push them once the response is out.
   // shortcut: on serverless (Vercel) work after the response can be frozen until the next request; move to a queue or cron if pushes lag.

@@ -271,6 +271,7 @@ export const employees = pgTable(
     basicSalary: numeric('basic_salary', { precision: 12, scale: 2 }).notNull().default('0.00'),
     allowances: jsonb('allowances').$type<Array<{ name: string; amount: number }>>().notNull().default([]),
     deductions: jsonb('deductions').$type<Array<{ name: string; amount: number }>>().notNull().default([]),
+    // Unused: nothing creates or deducts advances. Kept so no data is dropped.
     salaryAdvances: jsonb('salary_advances').$type<Array<{ id: string; amount: number; remaining: number; monthlyDeduction: number; reason: string; status: string }>>().notNull().default([]),
     documents: jsonb('documents').$type<Array<{ title: string; type: string; uploadedAt: string }>>().notNull().default([]),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

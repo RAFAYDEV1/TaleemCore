@@ -27,10 +27,10 @@ import {
 } from '../../db/schema.ts';
 import { type ErpRequest, type ErpUserContext, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
-import { familyNotices } from '../approvals.ts';
+import { familyNotices, refuseOwnVoucher } from '../approvals.ts';
 import { checkIds, isoDate, Refused, sendError } from '../guard.ts';
 import { invoiceStatus, invoiceView, onlinePaymentsLive } from '../invoices.ts';
-import { dispatchSmsNotification } from '../sms.ts';
+import { dispatchSmsInBatches } from '../sms.ts';
 import {
   computeEasypaisaHash,
   computeJazzCashSecureHash,
@@ -598,32 +598,16 @@ feesAccountingPayrollRouter.post(
         }
 
         if (createdInvoices.length) {
-          const message = `Billing month ${month} (${challanType}) challan issued with due date ${dueDate}.`;
-          if (effectiveTargetMode === 'campus') {
-            await tx.insert(notifications).values({
-              organizationId: ctx.organizationId,
-              campusId: ctx.activeCampusId,
-              recipientLabel: 'student, parent',
-              channel: 'in_app',
-              deliveryStatus: 'delivered',
+          // Each billed family hears about its own challan.
+          const byStudent = new Map(createdInvoices.map((i) => [i.studentId, i]));
+          await familyNotices(tx, [...byStudent.keys()], (s) => {
+            const inv = byStudent.get(s.id);
+            return {
               eventCode: 'FEE_CHALLAN_ISSUED',
-              // One notice for every family, so no campus-wide count.
-              title: 'New Fee Challan Issued',
-              message,
-            });
-          } else {
-            // Only the billed families hear about it.
-            const byStudent = new Map(createdInvoices.map((i) => [i.studentId, i]));
-            await familyNotices(tx, [...byStudent.keys()], (s) => {
-              const inv = byStudent.get(s.id);
-              return {
-                eventCode: 'FEE_CHALLAN_ISSUED',
-                title: `Fee Challan ${inv.invoiceNumber} Issued`,
-                message: `PKR ${Number(inv.totalAmount).toLocaleString()} for ${s.firstName} ${s.lastName}, due ${dueDate}.`,
-              };
-            });
-
-          }
+              title: `Fee Challan ${inv.invoiceNumber} Issued`,
+              message: `PKR ${Number(inv.totalAmount).toLocaleString()} for ${s.firstName} ${s.lastName}, due ${dueDate}.`,
+            };
+          });
         }
 
         return {
@@ -635,8 +619,8 @@ feesAccountingPayrollRouter.post(
         };
       });
 
+      let sms = { sent: 0, failed: 0, skipped: 0 };
       if (result.generated > 0) {
-
         if (result.smsEnabled) {
           const stuIds = result.invoices.map((i: any) => i.studentId);
           const gLinks =
@@ -658,11 +642,11 @@ feesAccountingPayrollRouter.post(
             .where(inArray(students.id, stuIds));
           const cMap = new Map(stuContacts.map((s) => [s.id, s.emergencyContact]));
 
-          for (const inv of result.invoices.slice(0, 30)) {
+          sms = await dispatchSmsInBatches(result.invoices.flatMap((inv: any) => {
             const g = gMap.get(inv.studentId);
             const phone = g?.phone || cMap.get(inv.studentId);
-            if (!phone) continue;
-            await dispatchSmsNotification({
+            if (!phone) return [];
+            return [{
               organizationId: ctx.organizationId,
               campusId: ctx.activeCampusId,
               recipientPhone: phone,
@@ -670,8 +654,8 @@ feesAccountingPayrollRouter.post(
               eventCode: 'FEE_CHALLAN_SMS',
               title: `Fee Challan ${inv.invoiceNumber}`,
               message: `${result.orgName}: Fee Challan ${inv.invoiceNumber} for ${inv.studentName} (PKR ${Number(inv.totalAmount).toLocaleString()}) is due on ${inv.dueDate}.`,
-            });
-          }
+            }];
+          }));
         }
       }
 
@@ -686,7 +670,7 @@ feesAccountingPayrollRouter.post(
         newValues: { billingMonth, challanType, generated: result.generated, skipped: result.skipped },
       });
 
-      res.status(201).json({ ok: true, ...result });
+      res.status(201).json({ ok: true, ...result, smsSkipped: sms.skipped });
     } catch (err: any) {
       if (err?.message === 'STRUCTURE_NOT_FOUND') {
         res.status(404).json({ error: 'Fee structure not found.' });
@@ -961,11 +945,10 @@ feesAccountingPayrollRouter.post(
         asOfDate,
       });
 
+      let smsSkipped = 0;
       if (resBatch.appliedCount > 0) {
         if (resBatch.smsEnabled) {
-          for (const inv of resBatch.updatedInvoices.slice(0, 30)) {
-            if (!inv.emergencyContact) continue;
-            await dispatchSmsNotification({
+          ({ skipped: smsSkipped } = await dispatchSmsInBatches(resBatch.updatedInvoices.filter((inv) => inv.emergencyContact).map((inv) => ({
               organizationId: ctx.organizationId,
               campusId: ctx.activeCampusId,
               recipientPhone: inv.emergencyContact,
@@ -973,8 +956,7 @@ feesAccountingPayrollRouter.post(
               eventCode: 'LATE_FEE_SURCHARGE_SMS',
               title: `Overdue Fee Alert (${inv.invoiceNumber})`,
               message: `${resBatch.orgName}: PKR ${Number(inv.appliedFine).toLocaleString()} late surcharge applied to ${inv.studentName}'s challan ${inv.invoiceNumber}.`,
-            });
-          }
+          }))));
         }
 
         await writeAuditLog({
@@ -998,6 +980,7 @@ feesAccountingPayrollRouter.post(
         appliedCount: resBatch.appliedCount,
         totalSurcharge: resBatch.totalSurcharge,
         updatedInvoices: resBatch.updatedInvoices,
+        smsSkipped,
       });
     } catch (err) {
       sendError(res, err, 'Apply late fee surcharges error', 'Unable to apply late fee surcharges.');
@@ -1132,6 +1115,65 @@ feesAccountingPayrollRouter.post(
     }
   },
 );
+
+// A payment entered by mistake stays on record as reversed, with an opposite ledger entry.
+feesAccountingPayrollRouter.post('/fees/payments/:id/reverse', requirePermission('fees.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const reason = String(req.body?.reason ?? '').trim().slice(0, 300);
+    if (!reason) throw new Refused(400, 'Give a reason for reversing this payment.');
+    const mine = and(eq(payments.id, String(req.params.id)), eq(payments.organizationId, ctx.organizationId), eq(payments.campusId, ctx.activeCampusId));
+    const reversed = await db.transaction(async (tx) => {
+      const [found] = await tx.select().from(payments).where(mine);
+      if (!found) throw new Refused(404, 'Payment not found.');
+      // Invoice first, then payment: the same lock order as collecting a fee.
+      const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, found.invoiceId)).for('update');
+      const [payment] = await tx.select().from(payments).where(mine).for('update');
+      if (payment.status !== 'verified') throw new Refused(409, 'Only a received payment can be reversed, and only once.');
+
+      const paid = Math.max(0, Number(invoice.paidAmount) - Number(payment.amount));
+      await tx.update(invoices)
+        .set({ paidAmount: paid.toFixed(2), status: paid > 0 ? 'partial' : 'unpaid', updatedAt: new Date() })
+        .where(eq(invoices.id, invoice.id));
+      await tx.update(payments)
+        .set({ status: 'reversed', notes: [payment.notes, `Reversed by ${ctx.fullName}: ${reason}`].filter(Boolean).join(' · ') })
+        .where(eq(payments.id, payment.id));
+
+      const [received] = await tx.select().from(financialTransactions)
+        .where(and(eq(financialTransactions.paymentId, payment.id), eq(financialTransactions.txnType, 'income')));
+      if (received) {
+        await tx.execute(sql`UPDATE accounts SET current_balance = current_balance - ${received.amount}::numeric WHERE id = ${received.accountId} AND organization_id = ${ctx.organizationId}`);
+        await tx.insert(financialTransactions).values({
+          organizationId: ctx.organizationId,
+          campusId: payment.campusId,
+          accountId: received.accountId,
+          txnType: 'fee_reversal',
+          category: 'Fee Reversal',
+          amount: received.amount,
+          referenceNo: payment.receiptNumber,
+          description: `Reversal of ${payment.receiptNumber} (${invoice.invoiceNumber}): ${reason}`,
+          paymentId: payment.id,
+          createdBy: ctx.profileId,
+        });
+      }
+      return payment;
+    });
+    await writeAuditLog({
+      organizationId: ctx.organizationId,
+      campusId: ctx.activeCampusId,
+      actorUserId: ctx.profileId,
+      actorName: ctx.fullName,
+      action: 'REVERSE_FEE_PAYMENT',
+      module: 'fees',
+      tableName: 'payments',
+      recordId: reversed.id,
+      newValues: { reason, amount: reversed.amount, receiptNumber: reversed.receiptNumber },
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Reverse fee payment error', 'Unable to reverse the payment.');
+  }
+});
 
 function canUserPayInvoice(
   ctx: NonNullable<ErpRequest['ctx']>,
@@ -1866,6 +1908,44 @@ feesAccountingPayrollRouter.post('/staff', requirePermission('staff.manage'), as
   }
 });
 
+// Salary changes, and marking someone as left so payroll stops paying them.
+feesAccountingPayrollRouter.patch('/staff/:id', requirePermission('staff.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const b = req.body ?? {};
+    const set: { basicSalary?: string; employmentStatus?: string } = {};
+    if (b.basicSalary !== undefined) {
+      const basicSalary = b.basicSalary === '' || b.basicSalary === null ? NaN : Number(b.basicSalary);
+      if (!(basicSalary >= 0 && basicSalary < 1e9)) throw new Refused(400, 'Basic salary must be 0 or more.');
+      set.basicSalary = basicSalary.toFixed(2);
+    }
+    if (b.employmentStatus !== undefined) {
+      if (b.employmentStatus !== 'active' && b.employmentStatus !== 'left') throw new Refused(400, 'Status must be active or left.');
+      set.employmentStatus = b.employmentStatus;
+    }
+    if (!Object.keys(set).length) throw new Refused(400, 'Nothing to change.');
+    const where = and(eq(employees.id, String(req.params.id)), eq(employees.organizationId, ctx.organizationId), eq(employees.campusId, ctx.activeCampusId));
+    const [before] = await db.select().from(employees).where(where);
+    if (!before) throw new Refused(404, 'Staff member not found on this campus.');
+    const [employee] = await db.update(employees).set({ ...set, updatedAt: new Date() }).where(where).returning();
+    await writeAuditLog({
+      organizationId: ctx.organizationId,
+      campusId: ctx.activeCampusId,
+      actorUserId: ctx.profileId,
+      actorName: ctx.fullName,
+      action: 'UPDATE_EMPLOYEE',
+      module: 'staff',
+      tableName: 'employees',
+      recordId: employee.id,
+      previousValues: { basicSalary: before.basicSalary, employmentStatus: before.employmentStatus },
+      newValues: set,
+    });
+    res.json({ employee });
+  } catch (err) {
+    sendError(res, err, 'Update employee error', 'Unable to save the staff member.');
+  }
+});
+
 feesAccountingPayrollRouter.get('/payroll', requirePermission('payroll.view'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;
@@ -1931,11 +2011,7 @@ feesAccountingPayrollRouter.post('/payroll/runs', requirePermission('payroll.man
       const computed = staffList.map((emp) => {
         const basic = Number(emp.basicSalary);
         const allow = emp.allowances.reduce((s, a) => s + Number(a.amount), 0);
-        const fixedDed = emp.deductions.reduce((s, d) => s + Number(d.amount), 0);
-        const advDed = emp.salaryAdvances
-          .filter((a) => a.status === 'active' && a.remaining > 0)
-          .reduce((s, a) => s + Math.min(a.remaining, a.monthlyDeduction), 0);
-        const ded = fixedDed + advDed;
+        const ded = emp.deductions.reduce((s, d) => s + Number(d.amount), 0);
         const net = Math.max(0, basic + allow - ded);
         totalGross += basic + allow;
         totalDeductions += ded;
@@ -2025,21 +2101,6 @@ feesAccountingPayrollRouter.post(
           payrollRunId: run.id,
           createdBy: ctx.profileId,
         });
-
-        // This month's instalment of each salary advance is now repaid.
-        const paidStaff = await tx
-          .select({ id: employees.id, salaryAdvances: employees.salaryAdvances })
-          .from(payrollItems)
-          .innerJoin(employees, eq(employees.id, payrollItems.employeeId))
-          .where(eq(payrollItems.payrollRunId, run.id));
-        for (const emp of paidStaff.filter((e) => e.salaryAdvances.some((a) => a.status === 'active' && a.remaining > 0))) {
-          const salaryAdvances = emp.salaryAdvances.map((a) => {
-            if (a.status !== 'active') return a;
-            const remaining = Math.max(0, a.remaining - a.monthlyDeduction);
-            return { ...a, remaining, status: remaining > 0 ? 'active' : 'settled' };
-          });
-          await tx.update(employees).set({ salaryAdvances }).where(eq(employees.id, emp.id));
-        }
 
         return saved;
       });
@@ -2554,6 +2615,7 @@ async function decideVoucher(ctx: ErpUserContext, id: string, body: any) {
     if (exp.status === 'paid') throw new Refused(409, 'This voucher has already been disbursed to the ledger.');
     if (exp.status === 'rejected') throw new Refused(409, 'Rejected vouchers cannot be approved or disbursed.');
     if (decision === exp.status) throw new Refused(409, 'Voucher is already approved and awaiting disbursement.');
+    if (decision !== 'rejected' && exp.status === 'pending') refuseOwnVoucher(ctx, exp);
 
     const accountId: string | null = body.accountId ? String(body.accountId) : exp.accountId;
     const [account] = accountId

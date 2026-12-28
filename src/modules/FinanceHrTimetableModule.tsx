@@ -302,6 +302,23 @@ export const StaffModule: React.FC = () => {
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm, resetForm] = useFormState({ firstName: '', lastName: '', phone: '', department: 'Sciences', designation: 'Subject Teacher', isTeacher: true, basicSalary: '', qualification: '' });
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState<{ id: string; name: string; basicSalary: string; employmentStatus: string } | null>(null);
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing) return;
+    setSaving(true);
+    try {
+      await apiFetch(`/api/staff/${editing.id}`, { method: 'PATCH', body: JSON.stringify(editing) });
+      notify('Staff member updated.');
+      setEditing(null);
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -336,7 +353,7 @@ export const StaffModule: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Teachers & Campus Staff"
-        subtitle={`${staff.length} active faculty & administrative personnel`}
+        subtitle={`${staff.filter((e) => e.employmentStatus === 'active').length} active faculty & administrative personnel`}
         actions={
           can('staff.manage') && (
             <button onClick={() => setAddOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-800 text-white text-xs font-semibold rounded-md cursor-pointer">
@@ -349,7 +366,7 @@ export const StaffModule: React.FC = () => {
         <table className="w-full text-left text-xs">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
-              <th className="py-3 px-4">Code</th><th className="py-3 px-4">Name</th><th className="py-3 px-4">Department</th><th className="py-3 px-4">Designation</th><th className="py-3 px-4">Qualification</th><th className="py-3 px-4">Basic Salary</th><th className="py-3 px-4">Status</th>
+              <th className="py-3 px-4">Code</th><th className="py-3 px-4">Name</th><th className="py-3 px-4">Department</th><th className="py-3 px-4">Designation</th><th className="py-3 px-4">Qualification</th><th className="py-3 px-4">Basic Salary</th><th className="py-3 px-4">Status</th>{can('staff.manage') && <th className="py-3 px-4" />}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -362,11 +379,33 @@ export const StaffModule: React.FC = () => {
                 <td className="py-3 px-4 text-slate-600">{emp.qualification || '—'}</td>
                 <td className="py-3 px-4 font-mono tabular-nums">{formatPKR(emp.basicSalary)}</td>
                 <td className="py-3 px-4"><StatusLabel status={emp.employmentStatus} /></td>
+                {can('staff.manage') && (
+                  <td className="py-3 px-4 text-right">
+                    <button onClick={() => setEditing({ id: emp.id, name: `${emp.firstName} ${emp.lastName}`, basicSalary: emp.basicSalary, employmentStatus: emp.employmentStatus })} className="px-2.5 py-1 border border-slate-200 rounded cursor-pointer">Edit</button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      <Modal open={!!editing} onClose={() => setEditing(null)} title={`Edit ${editing?.name ?? ''}`}>
+        {editing && (
+          <form onSubmit={handleSaveEdit} className="space-y-3 text-xs">
+            <label className="block font-medium text-slate-700">Basic Salary (PKR)
+              <input required type="number" min={0} step="0.01" value={editing.basicSalary} onChange={(e) => setEditing({ ...editing, basicSalary: e.target.value })} className="mt-1 w-full border border-slate-200 rounded px-3 py-2 font-mono" />
+            </label>
+            <label className="block font-medium text-slate-700">Employment
+              <select value={editing.employmentStatus} onChange={(e) => setEditing({ ...editing, employmentStatus: e.target.value })} className="mt-1 w-full border border-slate-200 rounded px-3 py-2">
+                <option value="active">Active</option>
+                <option value="left">Left the school (no more payroll)</option>
+              </select>
+            </label>
+            <div className="flex justify-end"><button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 disabled:opacity-50 text-white font-semibold rounded">{saving ? 'Saving...' : 'Save'}</button></div>
+          </form>
+        )}
+      </Modal>
 
       <Modal open={addOpen} onClose={() => setAddOpen(false)} title="Onboard Teacher / Staff">
         <form onSubmit={handleCreate} className="space-y-3 text-xs">
@@ -454,7 +493,7 @@ const PayrollScreen: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="HR & Monthly Payroll"
-        subtitle="Automated salary computation, advance deductions, disbursement, and printable payslips"
+        subtitle="Automated salary computation, deductions, disbursement, and printable payslips"
         actions={
           can('payroll.manage') && (
             <div className="flex items-center gap-2">
@@ -469,7 +508,7 @@ const PayrollScreen: React.FC = () => {
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <KpiCard label="Run Gross Salaries" value={formatPKR(activeRun?.totalGross || 0)} />
-        <KpiCard label="Total Deductions & Advances" value={formatPKR(activeRun?.totalDeductions || 0)} />
+        <KpiCard label="Total Deductions" value={formatPKR(activeRun?.totalDeductions || 0)} />
         <KpiCard label="Net Payable Payroll" value={formatPKR(activeRun?.totalNet || 0)} />
       </div>
 
@@ -532,7 +571,7 @@ const PayrollScreen: React.FC = () => {
               <div className="flex justify-between"><span className="text-slate-500">Designation:</span><span>{printSlip.designation}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Basic Salary:</span><span className="font-mono">{formatPKR(printSlip.basicSalary)}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Total Allowances:</span><span className="font-mono">{formatPKR(printSlip.totalAllowances)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Deductions / Advances:</span><span className="font-mono">-{formatPKR(printSlip.deductions)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Deductions:</span><span className="font-mono">-{formatPKR(printSlip.deductions)}</span></div>
               <div className="flex justify-between text-sm font-bold border-t border-slate-200 pt-2"><span>Net Disbursed Salary:</span><span className="font-mono">{formatPKR(printSlip.netSalary)}</span></div>
             </div>
           </div>
