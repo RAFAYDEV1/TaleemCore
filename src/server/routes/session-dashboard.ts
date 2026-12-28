@@ -53,11 +53,11 @@ sessionDashboardRouter.get('/session/bootstrap', async (req: ErpRequest, res) =>
       ? orgCampuses
       : orgCampuses.filter((c) => ctx.campusAccessIds.includes(c.id));
 
-    const [me] = await db.select({ temp: profiles.mustChangePassword }).from(profiles).where(eq(profiles.id, ctx.profileId));
+    const [me] = await db.select({ temp: profiles.mustChangePassword, resetAt: profiles.tempPasswordAt }).from(profiles).where(eq(profiles.id, ctx.profileId));
     let mustChangePassword = Boolean(me?.temp);
     if (mustChangePassword) {
       // If Firebase cannot be asked, keep prompting rather than skip.
-      mustChangePassword = await passwordStillTemporary(String(req.headers.authorization).slice('Bearer '.length)).catch(() => true);
+      mustChangePassword = await passwordStillTemporary(String(req.headers.authorization).slice('Bearer '.length), me?.resetAt).catch(() => true);
       if (!mustChangePassword) {
         await db.update(profiles).set({ mustChangePassword: false }).where(eq(profiles.id, ctx.profileId));
         clearContextCache();

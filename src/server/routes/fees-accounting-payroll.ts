@@ -821,6 +821,54 @@ feesAccountingPayrollRouter.get(
   },
 );
 
+// The school's own fee heads and concessions: the admin sends the full list, so adding and removing are the same call.
+feesAccountingPayrollRouter.put('/fees/catalog', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const b = req.body ?? {};
+    const clean = <T extends { name: string }>(list: unknown, what: string, one: (x: any, id: string) => T): T[] | undefined => {
+      if (list === undefined) return undefined;
+      if (!Array.isArray(list) || list.length > 100) throw new Refused(400, `Send the full list of ${what}.`);
+      const rows = list.map((x: any) => one(x, String(x?.id || `${what.slice(0, 4)}-${crypto.randomUUID().slice(0, 8)}`)));
+      if (rows.some((r) => !r.name)) throw new Refused(400, `Every ${what} entry needs a name.`);
+      return rows;
+    };
+    const feeCategories = clean(b.feeCategories, 'category', (x, id) => ({
+      id,
+      name: String(x?.name || '').trim().slice(0, 80),
+      code: String(x?.code || x?.name || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6),
+      isRecurring: Boolean(x?.isRecurring),
+      isActive: x?.isActive !== false,
+    }));
+    const discounts = clean(b.discounts, 'discount', (x, id) => {
+      const value = Number(x?.value);
+      const calcType = x?.calcType === 'fixed' ? ('fixed' as const) : ('percentage' as const);
+      if (!(value >= 0) || (calcType === 'percentage' && value > 100)) throw new Refused(400, 'A discount must be 0 or more, and at most 100%.');
+      const discountScope = (['sibling', 'scholarship', 'staff_ward', 'merit'] as const).find((s) => s === x?.discountScope) ?? ('custom' as const);
+      return { id, name: String(x?.name || '').trim().slice(0, 80), discountScope, calcType, value, isActive: x?.isActive !== false };
+    });
+    const [org] = await db
+      .update(organizations)
+      .set({ ...(feeCategories && { feeCategories }), ...(discounts && { discounts }), updatedAt: new Date() })
+      .where(eq(organizations.id, ctx.organizationId))
+      .returning({ feeCategories: organizations.feeCategories, discounts: organizations.discounts });
+    await writeAuditLog({
+      organizationId: ctx.organizationId,
+      campusId: ctx.activeCampusId,
+      actorUserId: ctx.profileId,
+      actorName: ctx.fullName,
+      action: 'UPDATE_FEE_CATALOG',
+      module: 'fees',
+      tableName: 'organizations',
+      recordId: ctx.organizationId,
+      newValues: { categories: org.feeCategories.length, discounts: org.discounts.length },
+    });
+    res.json(org);
+  } catch (err) {
+    sendError(res, err, 'Update fee catalog error', 'Unable to save fee categories and discounts.');
+  }
+});
+
 feesAccountingPayrollRouter.patch(
   '/fees/late-fee/policy',
   requirePermission('fees.manage'),

@@ -76,6 +76,7 @@ export const LmsModule: React.FC = () => {
   const secMap = Object.fromEntries(campusSections.map((s) => [s.id, `${classMap[s.classId]} ${s.name}`]));
 
   const [hwForm, setHwForm, resetHwForm] = useFormState({ sectionId: '', subjectId: '', title: '', instructions: '', maxMarks: '10', dueAt: todayPK(3) });
+  const [noticeOnly, setNoticeOnly] = useState(true); // most homework is written in notebooks
   const [quizForm, setQuizForm, resetQuizForm] = useFormState({ sectionId: '', subjectId: '', title: '', timeLimitMinutes: '20', questions: [blankQuestion()] });
   const setQuestion = (index: number, patch: Partial<ReturnType<typeof blankQuestion>>) =>
     setQuizForm((prev) => ({ ...prev, questions: prev.questions.map((q, i) => (i === index ? { ...q, ...patch } : q)) }));
@@ -122,15 +123,14 @@ export const LmsModule: React.FC = () => {
   const handleCreateHw = (e: React.FormEvent) => {
     e.preventDefault();
     return save(async () => {
-      await apiFetch('/api/lms/assignments', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...hwForm,
-          sectionId: hwForm.sectionId || formSections[0]?.id,
-          subjectId: hwForm.subjectId || bootstrap?.subjects[0]?.id,
-        }),
-      });
-      notify('Homework assignment published.');
+      const body = { ...hwForm, sectionId: hwForm.sectionId || formSections[0]?.id, subjectId: hwForm.subjectId || bootstrap?.subjects[0]?.id };
+      if (noticeOnly) {
+        const res = await apiFetch('/api/lms/homework-notice', { method: 'POST', body: JSON.stringify({ ...body, details: hwForm.instructions, dueDate: hwForm.dueAt }) });
+        notify(`Homework announced to ${res.notified} students and their parents.`);
+      } else {
+        await apiFetch('/api/lms/assignments', { method: 'POST', body: JSON.stringify(body) });
+        notify('Homework assignment published.');
+      }
       setHwOpen(false);
       await load();
       resetHwForm();
@@ -416,8 +416,11 @@ export const LmsModule: React.FC = () => {
         </div>
       )}
 
-      <Modal open={hwOpen} onClose={() => setHwOpen(false)} title="Publish Homework Assignment">
+      <Modal open={hwOpen} onClose={() => setHwOpen(false)} title="Assign Homework">
         <form onSubmit={handleCreateHw} className="space-y-3 text-xs">
+          <label className="flex items-center gap-2 text-slate-700">
+            <input type="checkbox" checked={noticeOnly} onChange={(e) => setNoticeOnly(e.target.checked)} /> Handwritten in notebook: only announce it to students and parents
+          </label>
           <select value={hwForm.sectionId || formSections[0]?.id} onChange={(e) => setHwForm({ ...hwForm, sectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
             {formSections.map((s) => <option key={s.id} value={s.id}>{classMap[s.classId]} — {s.name}</option>)}
           </select>
@@ -427,16 +430,16 @@ export const LmsModule: React.FC = () => {
           <input required placeholder="Assignment Title" value={hwForm.title} onChange={(e) => setHwForm({ ...hwForm, title: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" />
           <textarea placeholder="Instructions" value={hwForm.instructions} onChange={(e) => setHwForm({ ...hwForm, instructions: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" rows={3} />
           <div className="grid grid-cols-2 gap-2">
-            <label className="text-slate-600">
+            {!noticeOnly && <label className="text-slate-600">
               Total marks
               <input type="number" min="1" step="0.5" required value={hwForm.maxMarks} onChange={(e) => setHwForm({ ...hwForm, maxMarks: e.target.value })} className="mt-1 w-full border border-slate-200 rounded px-3 py-2 font-mono" />
-            </label>
+            </label>}
             <label className="text-slate-600">
               Due date
               <input type="date" min={todayPK()} required value={hwForm.dueAt} onChange={(e) => setHwForm({ ...hwForm, dueAt: e.target.value })} className="mt-1 w-full border border-slate-200 rounded px-3 py-2" />
             </label>
           </div>
-          <SaveButton saving={saving} blocked={blockedForSection}>Publish</SaveButton>
+          <SaveButton saving={saving} blocked={blockedForSection}>{noticeOnly ? 'Announce' : 'Publish'}</SaveButton>
         </form>
       </Modal>
 

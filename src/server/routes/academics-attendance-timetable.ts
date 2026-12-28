@@ -3,6 +3,7 @@ import { eq, and, desc, asc, inArray, lte, notInArray, isNull } from 'drizzle-or
 import { db } from '../../db/index.ts';
 import {
   academicYears,
+  feeStructures,
   classes,
   sections,
   subjects,
@@ -177,6 +178,30 @@ academicsAttendanceTimetableRouter.post('/academics/years/:id/activate', require
     res.json({ academicYear: year });
   } catch (err) {
     sendError(res, err, 'Activate academic year error', 'Unable to activate the academic year.');
+  }
+});
+
+// A new year starts with last year's fee structures and teacher allocations; nothing is overwritten.
+academicsAttendanceTimetableRouter.post('/academics/years/:id/copy-setup', requirePermission('settings.manage'), async (req: ErpRequest, res: Response) => {
+  try {
+    const ctx = req.ctx!;
+    const years = await db.select({ id: academicYears.id }).from(academicYears).where(and(eq(academicYears.organizationId, ctx.organizationId), inArray(academicYears.id, [String(req.params.id), String(req.body?.fromYearId)])));
+    if (years.length !== 2 || String(req.params.id) === String(req.body?.fromYearId)) throw new Refused(400, 'Choose a different year of your school to copy from.');
+    const to = String(req.params.id);
+    const from = String(req.body.fromYearId);
+    const result = await db.transaction(async (tx) => {
+      const have = await tx.select().from(feeStructures).where(and(eq(feeStructures.academicYearId, to), eq(feeStructures.campusId, ctx.activeCampusId)));
+      const old = await tx.select().from(feeStructures).where(and(eq(feeStructures.academicYearId, from), eq(feeStructures.campusId, ctx.activeCampusId), eq(feeStructures.isActive, true)));
+      const fresh = old.filter((o) => !have.some((h) => h.name === o.name && h.classId === o.classId));
+      if (fresh.length) await tx.insert(feeStructures).values(fresh.map(({ id, createdAt, ...o }) => ({ ...o, academicYearId: to })));
+      const alloc = await tx.select().from(teacherAssignments).where(and(eq(teacherAssignments.academicYearId, from), eq(teacherAssignments.campusId, ctx.activeCampusId)));
+      if (alloc.length) await tx.insert(teacherAssignments).values(alloc.map(({ id, ...a }) => ({ ...a, academicYearId: to }))).onConflictDoNothing();
+      return { feeStructures: fresh.length, teacherAllocations: alloc.length };
+    });
+    await writeAuditLog({ organizationId: ctx.organizationId, campusId: ctx.activeCampusId, actorUserId: ctx.profileId, actorName: ctx.fullName, action: 'COPY_YEAR_SETUP', module: 'academics', tableName: 'academic_years', recordId: to, newValues: { from, ...result } });
+    res.json(result);
+  } catch (err) {
+    sendError(res, err, 'Copy year setup error', 'Unable to copy last year\'s setup.');
   }
 });
 

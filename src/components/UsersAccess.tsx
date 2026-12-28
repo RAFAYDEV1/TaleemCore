@@ -9,11 +9,63 @@ interface Props {
 }
 
 export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
-  const { apiFetch, notify } = useErp();
+  const { apiFetch, notify, bootstrap } = useErp();
+  const [famClass, setFamClass] = useState('');
+  const [famSection, setFamSection] = useState('');
   const [users, setUsers] = useState<any[] | null>(null);
   const [records, setRecords] = useState<Record<string, { id: string; name: string; profileIds: string[] }[]>>({ parent: [], student: [], staff: [] });
   const [form, setForm, resetForm] = useFormState({ fullName: '', email: '', roleCode: 'teacher', campusIds: campuses.length === 1 ? [campuses[0].id as string] : [] });
   const [removing, setRemoving] = useState<any | null>(null);
+  // Students and parents with a school record are listed by class and section below, not here.
+  const linkedIds = new Set([...records.student, ...records.parent].flatMap((r) => r.profileIds));
+  const staffUsers = users?.filter((u) => !((u.roleCode === 'student' || u.roleCode === 'parent') && linkedIds.has(u.id)));
+  const classSections = (bootstrap?.sections || []).filter((s: any) => s.classId === famClass);
+  const familyRows = famSection ? records.student.filter((r: any) => r.sectionId === famSection) : [];
+  const userOf = (profileId?: string) => users?.find((u) => u.id === profileId);
+  const printSlips = () => {
+    const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+    const slip = (who: string, u: any) =>
+      u ? `<p><b>${who} sign-in</b><br>Email: ${esc(u.email)}<br>Temporary password: ${u.temporaryPassword ? esc(u.temporaryPassword) : '(already changed)'}</p>` : '';
+    const slips = familyRows
+      .map((r: any) => {
+        const parentRec = records.parent.find((p) => p.id === r.id);
+        return `<div style="border:1px solid #000;padding:8px;margin:6px;width:46%;display:inline-block;vertical-align:top;break-inside:avoid;font:12px sans-serif"><b>${esc(r.name)}</b>${slip('Student', userOf(r.profileIds[0]))}${slip('Parent', userOf(parentRec?.profileIds[0]))}<small>Sign in at the school app, then choose your own password.</small></div>`;
+      })
+      .join('');
+    const w = window.open('', '_blank');
+    if (!w) return notify('Allow pop-ups to print the slips.', 'error');
+    w.document.write(`<title>Login slips</title>${slips}`);
+    w.document.close();
+    w.print();
+  };
+  const sameParent = async (studentId: string, fromStudentId: string) => {
+    try {
+      await apiFetch(`/api/settings/students/${studentId}/parent-login`, { method: 'PUT', body: JSON.stringify({ fromStudentId }) });
+      notify('Parent sign-ins merged.');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+  const resetPassword = async (u: any) => {
+    if (!window.confirm(`Reset the password for ${u.fullName}? They must sign in with a new temporary password and choose their own.`)) return;
+    try {
+      await apiFetch(`/api/settings/users/${u.id}/reset-password`, { method: 'POST' });
+      notify('Password reset. Copy the new temporary password from the list.');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+  const createMissing = async () => {
+    try {
+      const res = await apiFetch('/api/students/provision-logins', { method: 'POST', body: JSON.stringify({ sectionId: famSection }) });
+      notify(res.checked === 0 ? 'Every student here already has sign-ins.' : res.failed ? `${res.failed} could not be created. Try again.` : 'Missing logins created.', res.failed ? 'error' : 'success');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
   const assignable = roles.filter((r) => r.code !== 'super_admin');
 
   const load = useCallback(async () => {
@@ -145,7 +197,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {!users && <tr><td className="py-3 px-4 text-slate-500" colSpan={7}>Loading…</td></tr>}
-            {users?.map((u) => (
+            {staffUsers?.map((u) => (
               <tr key={u.id}>
                 <td className="py-2.5 px-4 font-semibold">{u.fullName}</td>
                 <td className="py-2.5 px-4 font-mono text-slate-600">
@@ -173,6 +225,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
                 <td className="py-2.5 px-4">{linkCell(u)}</td>
                 <td className="py-2.5 px-4">{!u.isActive ? 'Deactivated' : u.hasLoggedIn ? 'Active' : 'Invited'}</td>
                 <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                  {u.hasLoggedIn && <button onClick={() => resetPassword(u)} className="mr-3 text-indigo-800 font-medium cursor-pointer">Reset password</button>}
                   <button onClick={() => patch(u.id, { isActive: !u.isActive })} className="text-indigo-800 font-medium cursor-pointer">
                     {u.isActive ? 'Deactivate' : 'Reactivate'}
                   </button>
@@ -182,6 +235,60 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+        <h3 className="text-sm font-semibold text-slate-900">Students &amp; parents</h3>
+        <p className="text-slate-500">Their sign-ins are made when a student is enrolled. Pick a class and section to see them.</p>
+        <div className="flex flex-wrap gap-3">
+          <select aria-label="Class" value={famClass} onChange={(e) => { setFamClass(e.target.value); setFamSection(''); }} className="border border-slate-200 rounded px-3 py-2">
+            <option value="">Choose class…</option>
+            {(bootstrap?.classes || []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <select aria-label="Section" value={famSection} disabled={!famClass} onChange={(e) => setFamSection(e.target.value)} className="border border-slate-200 rounded px-3 py-2">
+            <option value="">Choose section…</option>
+            {classSections.map((sec: any) => <option key={sec.id} value={sec.id}>{sec.name}</option>)}
+          </select>
+        </div>
+        {famSection && (
+          <div className="flex gap-3">
+            <button type="button" onClick={createMissing} className="px-3 py-1.5 border border-slate-200 rounded font-medium cursor-pointer">Create missing logins</button>
+            <button type="button" onClick={printSlips} disabled={familyRows.length === 0} className="px-3 py-1.5 bg-indigo-800 disabled:opacity-50 text-white rounded font-medium cursor-pointer">Print login slips</button>
+          </div>
+        )}
+        {famSection && (
+          <table className="w-full text-left">
+            <thead><tr className="border-b border-slate-200 bg-slate-50 text-slate-500"><th className="py-2 px-3">Student</th><th className="py-2 px-3">Student sign-in</th><th className="py-2 px-3">Parent sign-in</th><th className="py-2 px-3">Same parent as</th></tr></thead>
+            <tbody className="divide-y divide-slate-100">
+              {familyRows.length === 0 && <tr><td colSpan={4} className="py-3 px-3 text-slate-500">No students in this section.</td></tr>}
+              {familyRows.map((r: any) => {
+                const parentRec = records.parent.find((p) => p.id === r.id);
+                return (
+                  <tr key={r.id}>
+                    <td className="py-2 px-3 font-semibold">{r.name}</td>
+                    {[userOf(r.profileIds[0]), userOf(parentRec?.profileIds[0])].map((u, i) => (
+                      <td key={i} className="py-2 px-3 font-mono text-slate-600">
+                        {u ? u.email : <span className="font-sans text-slate-400">No sign-in</span>}
+                        {u?.temporaryPassword && (
+                          <button type="button" onClick={() => navigator.clipboard.writeText(u.temporaryPassword).then(() => notify('Temporary password copied.'), () => notify('Could not copy the password.', 'error'))} className="block font-sans text-indigo-800 font-medium cursor-pointer">
+                            Copy temporary password
+                          </button>
+                        )}
+                        {u?.hasLoggedIn && <button type="button" onClick={() => resetPassword(u)} className="block font-sans text-indigo-800 font-medium cursor-pointer">Reset password</button>}
+                      </td>
+                    ))}
+                    <td className="py-2 px-3">
+                      <select aria-label={`Same parent as, for ${r.name}`} value="" onChange={(e) => e.target.value && sameParent(r.id, e.target.value)} className="border border-slate-200 rounded px-2 py-1 max-w-40">
+                        <option value="">Choose a sibling…</option>
+                        {familyRows.filter((o: any) => o.id !== r.id).map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                      </select>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
 
       <Modal open={!!removing} onClose={() => setRemoving(null)} title="Delete user">

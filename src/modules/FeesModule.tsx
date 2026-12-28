@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Receipt, CreditCard, Plus, Printer, Trash2, FilePlus2, CheckSquare, Clock, Smartphone, Building2, Search, CheckCircle2 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, PrintSheetModal, KpiCard } from '../components/UiPrimitives';
+import { FeeCatalogEditor } from '../components/FeeCatalogEditor';
 import { GatewayCheckoutModal, type GatewayChallanTarget, type PakistaniGatewayProvider } from '../components/GatewayCheckoutModal';
 import { formatPKR, formatDateShort } from '../lib/formatters';
 import { useFormState } from '../lib/useFormState';
@@ -22,6 +23,7 @@ export const FeesModule: React.FC = () => {
 
 const FeesScreen: React.FC = () => {
   const { apiFetch, activeCampusId, bootstrap, can, notify } = useErp();
+  const [catalogDraft, setCatalogDraft] = useState<{ categories: any[]; discounts: any[] } | null>(null);
   const [data, setData] = useState<any>(null);
   const [gatewayData, setGatewayData] = useState<any>(null);
   const [tab, setTab] = useState<'challans' | 'generator' | 'gateways' | 'payments' | 'structures' | 'defaulters' | 'late_fees'>('challans');
@@ -1385,7 +1387,14 @@ const FeesScreen: React.FC = () => {
             )}
           </div>
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4 text-xs">
-            <h3 className="text-sm font-semibold text-slate-900">Concessions{payOnline ? ' & Pakistan Payment Gateways' : ''}</h3>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">Concessions{payOnline ? ' & Pakistan Payment Gateways' : ''}</h3>
+              {can('settings.manage') && (
+                <button type="button" onClick={() => setCatalogDraft({ categories: data.feeCategories, discounts: data.discounts })} className="text-indigo-800 font-semibold hover:underline cursor-pointer">
+                  Manage categories &amp; discounts
+                </button>
+              )}
+            </div>
             <div className="space-y-2">
               {data.discounts.map((d: any) => (
                 <div key={d.id} className="flex justify-between p-2.5 bg-slate-50 border border-slate-200 rounded">
@@ -1560,6 +1569,30 @@ const FeesScreen: React.FC = () => {
               <button type="submit" disabled={saving} className="ml-auto px-4 py-2 bg-indigo-800 disabled:opacity-50 text-white font-semibold rounded cursor-pointer">{saving ? 'Saving...' : 'Confirm Counter Payment'}</button>
             </div>
           </form>
+        )}
+      </Modal>
+
+      <Modal open={!!catalogDraft} onClose={() => setCatalogDraft(null)} title="Fee categories & discounts" wide>
+        {catalogDraft && (
+          <div className="space-y-4">
+            <FeeCatalogEditor categories={catalogDraft.categories} discounts={catalogDraft.discounts} onChange={setCatalogDraft} />
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await apiFetch('/api/fees/catalog', { method: 'PUT', body: JSON.stringify({ feeCategories: catalogDraft.categories, discounts: catalogDraft.discounts }) });
+                  notify('Fee categories and discounts saved.');
+                  setCatalogDraft(null);
+                  await load();
+                } catch (err: any) {
+                  notify(err.message, 'error');
+                }
+              }}
+              className="px-4 py-2 bg-indigo-800 text-white text-xs font-semibold rounded cursor-pointer"
+            >
+              Save
+            </button>
+          </div>
         )}
       </Modal>
 

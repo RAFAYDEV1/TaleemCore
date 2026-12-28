@@ -1,11 +1,12 @@
 import { Router } from 'express';
-import { eq, and, inArray, sql } from 'drizzle-orm';
+import { eq, and, desc, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
-import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees, deviceTokens, notificationReads } from '../../db/schema.ts';
-import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
+import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees, studentEnrollments, deviceTokens, notificationReads } from '../../db/schema.ts';
+import { type ErpRequest, SYSTEM_ROLES, clearContextCache, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { createLogin, deleteUnusedLogin, temporaryPassword } from '../tempPassword.ts';
 import { checkIds, UUID } from '../guard.ts';
+import { adminAuth } from '../../lib/firebase-admin.ts';
 
 export const usersAccessRouter = Router();
 checkIds(usersAccessRouter, 'id');
@@ -30,7 +31,7 @@ async function validCampusIds(orgId: string, ids: unknown): Promise<string[] | n
 
 // Which school record a sign-in belongs to: parents pick a child, students themselves, everyone else a staff member.
 async function loadRecords(orgId: string) {
-  const [kids, links, staff] = await Promise.all([
+  const [kids, links, staff, enrolments] = await Promise.all([
     db.select().from(students).where(eq(students.organizationId, orgId)),
     db
       .select({ studentId: studentGuardians.studentId, profileId: guardians.profileId })
@@ -38,11 +39,13 @@ async function loadRecords(orgId: string) {
       .innerJoin(guardians, eq(studentGuardians.guardianId, guardians.id))
       .where(eq(studentGuardians.organizationId, orgId)),
     db.select().from(employees).where(eq(employees.organizationId, orgId)),
+    db.select().from(studentEnrollments).where(and(eq(studentEnrollments.organizationId, orgId), eq(studentEnrollments.isCurrent, true))),
   ]);
+  const place = new Map(enrolments.map((e) => [e.studentId, { classId: e.classId, sectionId: e.sectionId }]));
   const studentName = (s: (typeof kids)[number]) => `${s.firstName} ${s.lastName} (${s.admissionNumber})`;
   return {
-    student: kids.map((s) => ({ id: s.id, name: studentName(s), profileIds: s.profileId ? [s.profileId] : [] })),
-    parent: kids.map((s) => ({ id: s.id, name: studentName(s), profileIds: links.filter((l) => l.studentId === s.id && l.profileId).map((l) => l.profileId!) })),
+    student: kids.map((s) => ({ id: s.id, name: studentName(s), profileIds: s.profileId ? [s.profileId] : [], ...place.get(s.id) })),
+    parent: kids.map((s) => ({ id: s.id, name: studentName(s), profileIds: links.filter((l) => l.studentId === s.id && l.profileId).map((l) => l.profileId!), ...place.get(s.id) })),
     staff: staff.map((e) => ({ id: e.id, name: `${e.firstName} ${e.lastName} (${e.employeeCode})`, profileIds: e.profileId ? [e.profileId] : [] })),
   };
 }
@@ -353,6 +356,88 @@ usersAccessRouter.patch('/settings/users/:id', requirePermission('settings.manag
 });
 
 // The school record (student, guardian, staff) and past activity stay; only the account's access goes.
+// Two children of one family got two parent sign-ins: give this child the other child's parent sign-in, and drop the unused extra one.
+usersAccessRouter.put('/settings/students/:id/parent-login', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const primary = async (studentId: unknown) => {
+      if (!UUID.test(String(studentId))) return null;
+      const [row] = await db
+        .select({ guardianId: guardians.id, profileId: guardians.profileId })
+        .from(studentGuardians)
+        .innerJoin(guardians, eq(guardians.id, studentGuardians.guardianId))
+        .where(and(eq(studentGuardians.organizationId, ctx.organizationId), eq(studentGuardians.studentId, String(studentId))))
+        .orderBy(desc(studentGuardians.isPrimary))
+        .limit(1);
+      return row ?? null;
+    };
+    const mine = await primary(req.params.id);
+    const other = await primary(req.body?.fromStudentId);
+    if (!mine || !other?.profileId) {
+      res.status(400).json({ error: 'Choose a child whose parent already has a sign-in.' });
+      return;
+    }
+    const old = mine.profileId && mine.profileId !== other.profileId ? mine.profileId : null;
+    await db.update(guardians).set({ profileId: other.profileId }).where(eq(guardians.id, mine.guardianId));
+    if (old) {
+      const [extra] = await db.select().from(profiles).where(and(eq(profiles.id, old), eq(profiles.organizationId, ctx.organizationId)));
+      const stillUsed = await db.select({ id: guardians.id }).from(guardians).where(eq(guardians.profileId, old)).limit(1);
+      if (extra && stillUsed.length === 0 && extra.mustChangePassword && !extra.lastLoginAt) {
+        await db.transaction(async (tx) => {
+          await tx.delete(deviceTokens).where(eq(deviceTokens.profileId, old));
+          await tx.delete(notificationReads).where(eq(notificationReads.profileId, old));
+          await tx.delete(profiles).where(eq(profiles.id, old));
+        });
+        await deleteUnusedLogin(extra.email, temporaryPassword(old)).catch((err) => console.error('Unused sign-in not removed:', err));
+      }
+    }
+    await writeAuditLog({ organizationId: ctx.organizationId, actorUserId: ctx.profileId, actorName: ctx.fullName, action: 'MERGE_PARENT_LOGIN', module: 'settings', tableName: 'guardians', recordId: mine.guardianId, newValues: { profileId: other.profileId } });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Merge parent login error:', err);
+    res.status(500).json({ error: 'Unable to merge the parent sign-ins.' });
+  }
+});
+
+// For someone who forgot their password: back to their temporary password, and they must choose a new one again.
+usersAccessRouter.post('/settings/users/:id/reset-password', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const id = String(req.params.id);
+    const [target] = await db.select().from(profiles).where(and(eq(profiles.id, id), eq(profiles.organizationId, ctx.organizationId))).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (id === ctx.profileId || target.isSuperAdmin) {
+      res.status(403).json({ error: 'Use "Forgot password" on the sign-in page for this account.' });
+      return;
+    }
+    if (!target.firebaseUid) {
+      res.status(409).json({ error: 'This person has not signed in or been given a login yet, so there is nothing to reset.' });
+      return;
+    }
+    // The reset time is saved first: the password-changed check compares against it.
+    const before = { mustChangePassword: target.mustChangePassword, lastLoginAt: target.lastLoginAt, tempPasswordAt: target.tempPasswordAt };
+    await db.update(profiles).set({ mustChangePassword: true, lastLoginAt: null, tempPasswordAt: new Date() }).where(eq(profiles.id, id));
+    try {
+      await adminAuth.updateUser(target.firebaseUid, { password: temporaryPassword(id) });
+      await adminAuth.revokeRefreshTokens(target.firebaseUid);
+    } catch (err) {
+      console.error('Reset password error:', err);
+      await db.update(profiles).set(before).where(eq(profiles.id, id));
+      res.status(502).json({ error: 'The server is not allowed to change passwords. Add a Firebase service account (FIREBASE_SERVICE_ACCOUNT) to enable resets.' });
+      return;
+    }
+    clearContextCache();
+    await writeAuditLog({ organizationId: ctx.organizationId, actorUserId: ctx.profileId, actorName: ctx.fullName, action: 'RESET_USER_PASSWORD', module: 'settings', tableName: 'profiles', recordId: id });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Reset password error:', err);
+    res.status(500).json({ error: 'Unable to reset the password.' });
+  }
+});
+
 usersAccessRouter.delete('/settings/users/:id', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
   try {
     const ctx = req.ctx!;

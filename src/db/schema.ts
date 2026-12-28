@@ -18,6 +18,8 @@ import {
 // ============================================================================
 
 export interface SchoolSettingsConfig {
+  /** False until the admin finishes the first-login setup; missing on schools that existed before it. */
+  setupCompleted?: boolean;
   workingDays: number[];
   schoolStartTime: string;
   schoolEndTime: string;
@@ -212,6 +214,8 @@ export const profiles = pgTable('profiles', {
   isActive: boolean('is_active').notNull().default(true),
   mustChangePassword: boolean('must_change_password').notNull().default(false),
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+  /** When an admin last reset the password to the temporary one; lets us tell that apart from the person changing it. */
+  tempPasswordAt: timestamp('temp_password_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -1065,6 +1069,8 @@ export const notifications = pgTable('notifications', {
   message: text('message').notNull(),
   isRead: boolean('is_read').notNull().default(false), // legacy org-wide flag; per-user state is in notification_reads
   pushedAt: timestamp('pushed_at', { withTimezone: true }),
+  /** Ties a homework notice for families to the sender's own copy, so both can be edited or deleted together. */
+  noticeGroup: uuid('notice_group'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

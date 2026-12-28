@@ -698,7 +698,7 @@ export const StudentPortalModule: React.FC = () => {
 // ============================================================================
 
 export const TeacherPortalModule: React.FC = () => {
-  const { apiFetch, activeCampusId, notify } = useErp();
+  const { apiFetch, activeCampusId, notify, setActiveModule } = useErp();
   const [data, setData] = useState<any>(null);
 
   const load = useCallback(() => {
@@ -755,7 +755,13 @@ export const TeacherPortalModule: React.FC = () => {
                   <div className="font-semibold text-slate-900">{a.className} · {a.sectionName}</div>
                   <div className="text-slate-500">{a.subjectName}</div>
                 </div>
-                <span className="font-mono text-indigo-900 font-semibold">{a.studentCount} students</span>
+                <div className="text-right space-y-1">
+                  <span className="font-mono text-indigo-900 font-semibold">{a.studentCount} students</span>
+                  <div className="flex gap-3 justify-end">
+                    <button type="button" onClick={() => setActiveModule('attendance')} className="text-indigo-800 font-medium cursor-pointer">Attendance</button>
+                    <button type="button" onClick={() => setActiveModule('lms')} className="text-indigo-800 font-medium cursor-pointer">Homework</button>
+                  </div>
+                </div>
               </div>
             ))
           )}
@@ -854,6 +860,29 @@ export const CommunicationsModule: React.FC = () => {
   const [form, setForm, resetForm] = useFormState({ title: '', body: '', audience: 'all', allCampuses: true });
 
   const campusClasses = (bootstrap?.classes || []).filter((c) => c.campusId === activeCampusId);
+
+  // The sender's own copy of a homework notice; the families' copy is changed along with it.
+  const editHomeworkNotice = async (n: any) => {
+    const message = window.prompt('Change the homework message', n.message);
+    if (!message?.trim()) return;
+    try {
+      await apiFetch(`/api/lms/homework-notice/${n.id}`, { method: 'PATCH', body: JSON.stringify({ title: n.title.replace(/^Sent: /, ''), message }) });
+      notify('Homework notice updated.');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
+  const deleteHomeworkNotice = async (n: any) => {
+    if (!window.confirm('Delete this homework notice for students and parents too?')) return;
+    try {
+      await apiFetch(`/api/lms/homework-notice/${n.id}`, { method: 'DELETE' });
+      notify('Homework notice deleted.');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -1329,6 +1358,12 @@ export const CommunicationsModule: React.FC = () => {
                   <div>
                     <div className="font-semibold">{n.title}</div>
                     <div className="text-slate-500">{n.recipientLabel} · {n.channel.toUpperCase()}</div>
+                    {n.eventCode === 'HOMEWORK_NOTICE' && n.noticeGroup && n.recipientProfileId === bootstrap?.user.profileId && (
+                      <div className="mt-1 flex gap-3">
+                        <button type="button" onClick={() => editHomeworkNotice(n)} className="text-indigo-800 font-medium cursor-pointer">Edit</button>
+                        <button type="button" onClick={() => deleteHomeworkNotice(n)} className="text-rose-700 font-medium cursor-pointer">Delete</button>
+                      </div>
+                    )}
                   </div>
                   <StatusLabel status={n.deliveryStatus} />
                 </div>
@@ -1536,7 +1571,11 @@ export const SettingsModule: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="System Settings, RBAC & Audit Logs" subtitle="School configuration, 11-role permission matrix, and immutable activity trail" />
+      <PageHeader
+        title="System Settings, RBAC & Audit Logs"
+        subtitle="School configuration, 11-role permission matrix, and immutable activity trail"
+        actions={can('settings.manage') ? <button type="button" onClick={() => window.dispatchEvent(new Event('open-setup'))} className="px-3 py-2 bg-white border border-slate-200 text-xs font-medium rounded-md cursor-pointer">Run school setup again</button> : undefined}
+      />
 
       <div className="flex gap-1 border-b border-slate-200">
         {[
