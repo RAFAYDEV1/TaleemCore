@@ -2,10 +2,11 @@ import { Router } from 'express';
 import { eq, and, desc, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees, studentEnrollments, deviceTokens, notificationReads } from '../../db/schema.ts';
-import { type ErpRequest, SYSTEM_ROLES, requirePermission } from '../rbac.ts';
+import { type ErpRequest, SYSTEM_ROLES, clearContextCache, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { createLogin, deleteUnusedLogin, temporaryPassword } from '../tempPassword.ts';
 import { checkIds, UUID } from '../guard.ts';
+import { adminAuth } from '../../lib/firebase-admin.ts';
 
 export const usersAccessRouter = Router();
 checkIds(usersAccessRouter, 'id');
@@ -395,6 +396,45 @@ usersAccessRouter.put('/settings/students/:id/parent-login', requirePermission('
   } catch (err) {
     console.error('Merge parent login error:', err);
     res.status(500).json({ error: 'Unable to merge the parent sign-ins.' });
+  }
+});
+
+// For someone who forgot their password: back to their temporary password, and they must choose a new one again.
+usersAccessRouter.post('/settings/users/:id/reset-password', requirePermission('settings.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const id = String(req.params.id);
+    const [target] = await db.select().from(profiles).where(and(eq(profiles.id, id), eq(profiles.organizationId, ctx.organizationId))).limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (id === ctx.profileId || target.isSuperAdmin) {
+      res.status(403).json({ error: 'Use "Forgot password" on the sign-in page for this account.' });
+      return;
+    }
+    if (!target.firebaseUid) {
+      res.status(409).json({ error: 'This person has not signed in or been given a login yet, so there is nothing to reset.' });
+      return;
+    }
+    // The reset time is saved first: the password-changed check compares against it.
+    const before = { mustChangePassword: target.mustChangePassword, lastLoginAt: target.lastLoginAt, tempPasswordAt: target.tempPasswordAt };
+    await db.update(profiles).set({ mustChangePassword: true, lastLoginAt: null, tempPasswordAt: new Date() }).where(eq(profiles.id, id));
+    try {
+      await adminAuth.updateUser(target.firebaseUid, { password: temporaryPassword(id) });
+      await adminAuth.revokeRefreshTokens(target.firebaseUid);
+    } catch (err) {
+      console.error('Reset password error:', err);
+      await db.update(profiles).set(before).where(eq(profiles.id, id));
+      res.status(502).json({ error: 'The server is not allowed to change passwords. Add a Firebase service account (FIREBASE_SERVICE_ACCOUNT) to enable resets.' });
+      return;
+    }
+    clearContextCache();
+    await writeAuditLog({ organizationId: ctx.organizationId, actorUserId: ctx.profileId, actorName: ctx.fullName, action: 'RESET_USER_PASSWORD', module: 'settings', tableName: 'profiles', recordId: id });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Reset password error:', err);
+    res.status(500).json({ error: 'Unable to reset the password.' });
   }
 });
 

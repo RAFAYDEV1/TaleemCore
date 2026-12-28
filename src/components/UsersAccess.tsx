@@ -47,6 +47,16 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
       notify(err.message, 'error');
     }
   };
+  const resetPassword = async (u: any) => {
+    if (!window.confirm(`Reset the password for ${u.fullName}? They must sign in with a new temporary password and choose their own.`)) return;
+    try {
+      await apiFetch(`/api/settings/users/${u.id}/reset-password`, { method: 'POST' });
+      notify('Password reset. Copy the new temporary password from the list.');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    }
+  };
   const createMissing = async () => {
     try {
       const res = await apiFetch('/api/students/provision-logins', { method: 'POST', body: JSON.stringify({ sectionId: famSection }) });
@@ -215,6 +225,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
                 <td className="py-2.5 px-4">{linkCell(u)}</td>
                 <td className="py-2.5 px-4">{!u.isActive ? 'Deactivated' : u.hasLoggedIn ? 'Active' : 'Invited'}</td>
                 <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                  {u.hasLoggedIn && <button onClick={() => resetPassword(u)} className="mr-3 text-indigo-800 font-medium cursor-pointer">Reset password</button>}
                   <button onClick={() => patch(u.id, { isActive: !u.isActive })} className="text-indigo-800 font-medium cursor-pointer">
                     {u.isActive ? 'Deactivate' : 'Reactivate'}
                   </button>
@@ -263,6 +274,7 @@ export const UsersAccess: React.FC<Props> = ({ campuses, roles }) => {
                             Copy temporary password
                           </button>
                         )}
+                        {u?.hasLoggedIn && <button type="button" onClick={() => resetPassword(u)} className="block font-sans text-indigo-800 font-medium cursor-pointer">Reset password</button>}
                       </td>
                     ))}
                     <td className="py-2 px-3">

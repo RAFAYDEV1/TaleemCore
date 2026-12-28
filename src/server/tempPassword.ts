@@ -48,8 +48,9 @@ export async function deleteUnusedLogin(email: string, password: string): Promis
 }
 
 /** False once the password was changed by any route (web, mobile, reset email) or no password is in use. */
-export async function passwordStillTemporary(idToken: string): Promise<boolean> {
+export async function passwordStillTemporary(idToken: string, resetAt?: Date | null): Promise<boolean> {
   const [user] = (await identity('lookup', { idToken })).users;
   if (!user.providerUserInfo?.some((p: any) => p.providerId === 'password')) return false;
-  return Number(user.passwordUpdatedAt) - Number(user.createdAt) < 5000;
+  // An admin reset moves the starting point from account creation to the reset.
+  return Number(user.passwordUpdatedAt) - Math.max(Number(user.createdAt), resetAt?.getTime() ?? 0) < 5000;
 }
