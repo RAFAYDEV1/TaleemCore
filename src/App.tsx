@@ -5,6 +5,7 @@ import { isDemoGuest, logOut } from './lib/firebase';
 import { VerifyEmailDialog } from './components/VerifyEmailDialog';
 import { SchoolSetup } from './components/SchoolSetup';
 import { ChangePasswordDialog } from './components/ChangePasswordDialog';
+import { SetupWizard } from './components/SetupWizard';
 import { ToastContainer } from './components/UiPrimitives';
 const DashboardModule = lazy(() => import('./modules/DashboardModule').then((m) => ({ default: m.DashboardModule })));
 const AdmissionsModule = lazy(() => import('./modules/AdmissionsModule').then((m) => ({ default: m.AdmissionsModule })));
@@ -31,7 +32,15 @@ const AuditApprovalModule = lazy(() => import('./modules/AuditApprovalModule').t
 const PettyCashExpensesModule = lazy(() => import('./modules/PettyCashExpensesModule').then((m) => ({ default: m.PettyCashExpensesModule })));
 
 const ErpWorkspace: React.FC = () => {
-  const { authReady, firebaseUser, loading, error, bootstrap, activeModule, refreshBootstrap } = useErp();
+  const { authReady, firebaseUser, loading, error, bootstrap, activeModule, refreshBootstrap, can } = useErp();
+  const [skippedSetup, setSkippedSetup] = React.useState(false);
+  const [reopenSetup, setReopenSetup] = React.useState(false);
+  // The dashboard banner and the Settings button ask for the wizard this way.
+  React.useEffect(() => {
+    const open = () => setReopenSetup(true);
+    window.addEventListener('open-setup', open);
+    return () => window.removeEventListener('open-setup', open);
+  }, []);
   // null = the user has not opened or dismissed the dialog yet
   const [creatingSchool, setCreatingSchool] = React.useState<boolean | null>(null);
 
@@ -147,6 +156,10 @@ const ErpWorkspace: React.FC = () => {
     <AppShell onCreateSchool={() => setCreatingSchool(true)}>
       <Suspense fallback={<div className="p-8 text-sm text-slate-500">Loading…</div>}>{renderActiveModule()}</Suspense>
       <ToastContainer />
+      {/* A new school's admin sets the school up once, on first login. Schools made before this have no flag. */}
+      {!bootstrap?.organization?.isDemo && can('settings.manage') && (reopenSetup || (bootstrap?.organization?.settings?.setupCompleted === false && !skippedSetup)) && (
+        <SetupWizard onSkip={() => { setSkippedSetup(true); setReopenSetup(false); }} />
+      )}
       {/* Signed-in accounts still sitting in the demo school are asked to create their own. */}
       {firebaseUser && bootstrap?.organization?.isDemo && creatingSchool !== false && (
         <SchoolSetup onCancel={() => setCreatingSchool(false)} />

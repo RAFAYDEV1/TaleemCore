@@ -44,8 +44,8 @@ export async function sendPushToProfiles(profileIds: string[], payload: Payload)
 }
 
 /** A person whose access was removed keeps the app installed; their phone must stay silent. */
-const stillActive = async (profileId: string) =>
-  (await db.select({ id: profiles.id }).from(profiles).where(and(eq(profiles.id, profileId), eq(profiles.isActive, true)))).map((p) => p.id);
+const stillActive = async (profileIds: string[]) =>
+  profileIds.length ? (await db.select({ id: profiles.id }).from(profiles).where(and(inArray(profiles.id, profileIds), eq(profiles.isActive, true)))).map((p) => p.id) : [];
 
 async function broadcastRecipients(n: typeof notifications.$inferSelect): Promise<string[]> {
   const holders = await db
@@ -77,6 +77,20 @@ async function broadcastRecipients(n: typeof notifications.$inferSelect): Promis
   return [...new Set(holders.filter(reaches).map((h) => h.profileId))];
 }
 
+/** The students named "(admission number)" in a homework notice, and their guardians. */
+async function homeworkRecipients(n: typeof notifications.$inferSelect): Promise<string[]> {
+  const numbers = [...(n.recipientLabel ?? '').matchAll(/\(([^)]+)\)/g)].map((m) => m[1]);
+  if (!numbers.length) return [];
+  const kids = await db.select({ id: students.id, profileId: students.profileId }).from(students).where(and(eq(students.organizationId, n.organizationId), inArray(students.admissionNumber, numbers)));
+  const parents = await db
+    .select({ profileId: guardians.profileId })
+    .from(studentGuardians)
+    .innerJoin(guardians, eq(guardians.id, studentGuardians.guardianId))
+    .where(inArray(studentGuardians.studentId, kids.map((k) => k.id)));
+  const ids = [...kids, ...parents].map((r) => r.profileId).filter((id): id is string => !!id);
+  return stillActive(ids);
+}
+
 /** Claims every unsent, recent notification (so each goes out once) and pushes it. Never throws. */
 export async function dispatchPendingPushes(): Promise<void> {
   try {
@@ -86,11 +100,11 @@ export async function dispatchPendingPushes(): Promise<void> {
       .where(and(
         isNull(notifications.pushedAt),
         gt(notifications.createdAt, new Date(Date.now() - 86_400_000)),
-        or(isNotNull(notifications.recipientProfileId), inArray(notifications.eventCode, BROADCAST_EVENTS)),
+        or(isNotNull(notifications.recipientProfileId), inArray(notifications.eventCode, [...BROADCAST_EVENTS, 'HOMEWORK_NOTICE'])),
       ))
       .returning();
     for (const n of claimed) {
-      const to = n.recipientProfileId ? await stillActive(n.recipientProfileId) : await broadcastRecipients(n);
+      const to = n.recipientProfileId ? await stillActive([n.recipientProfileId]) : n.eventCode === 'HOMEWORK_NOTICE' ? await homeworkRecipients(n) : await broadcastRecipients(n);
       await sendPushToProfiles(to, { title: n.title, body: n.message, data: { notificationId: n.id, eventCode: n.eventCode } });
     }
   } catch (err) {

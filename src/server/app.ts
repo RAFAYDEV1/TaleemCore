@@ -17,6 +17,7 @@ import { onboard } from './routes/onboarding.ts';
 import { mobilePortalRouter } from './routes/mobile-portal.ts';
 import { staffCheckinRouter } from './routes/staff-checkin.ts';
 import { dispatchPendingPushes } from './push.ts';
+import { sendFeeReminders } from './feeReminders.ts';
 
 
 /** The API only (no Vite, no listen): shared by the local server and the Vercel serverless function. */
@@ -54,7 +55,7 @@ export function createApp() {
   // Any write may have created notifications; push them once the response is out.
   // shortcut: on serverless (Vercel) work after the response can be frozen until the next request; move to a queue or cron if pushes lag.
   api.use((req, res, next) => {
-    if (req.method !== 'GET') res.on('finish', () => void dispatchPendingPushes());
+    if (req.method !== 'GET') res.on('finish', () => { void dispatchPendingPushes(); void sendFeeReminders(); });
     next();
   });
 

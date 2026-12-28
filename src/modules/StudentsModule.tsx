@@ -139,11 +139,12 @@ const StudentsScreen: React.FC = () => {
     e.preventDefault();
     setSaving(true);
     try {
-      await apiFetch('/api/students', {
+      const res = await apiFetch('/api/students', {
         method: 'POST',
         body: JSON.stringify({ ...addForm, sectionId: addForm.sectionId || campusSections[0]?.id }),
       });
       notify('Student enrolled successfully.');
+      if (res.failed) notify(`${res.failed} sign-in(s) could not be created. Open Settings, Users, Students & parents and press "Create missing logins".`, 'error');
       setAddOpen(false);
       await loadDirectory();
       resetAddForm();
@@ -172,6 +173,7 @@ const StudentsScreen: React.FC = () => {
         body: JSON.stringify({ rows, sectionId: importSectionId }),
       });
       notify(`Imported ${res.imported} students.`);
+      if (res.failed) notify(`${res.failed} sign-in(s) could not be created. Open Settings, Users, Students & parents and press "Create missing logins".`, 'error');
       setImportOpen(false);
       await loadDirectory();
       resetCsvText();
@@ -1148,6 +1150,7 @@ const StudentsScreen: React.FC = () => {
               ))}
             </select>
           </div>
+          <p className="text-slate-500">Optional: add <span className="font-mono">class</span> and <span className="font-mono">section</span> columns (for example Class 5, A) to enrol the whole school in one file. Rows without them go to the section above.</p>
           <textarea rows={6} value={csvText} onChange={(e) => setCsvText(e.target.value)} className="w-full border border-slate-200 rounded p-3 font-mono" />
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setImportOpen(false)} className="px-4 py-2 border border-slate-200 rounded">Cancel</button>

@@ -96,6 +96,7 @@ const AdmissionsScreen: React.FC = () => {
         body: JSON.stringify({ sectionId: enrollSectionId }),
       });
       notify(`Enrolled as ${res.student.admissionNumber}!`);
+      if (res.failed) notify(`${res.failed} sign-in(s) could not be created. Open Settings, Users, Students & parents and press "Create missing logins".`, 'error');
       setEnrollTarget(null);
       await load();
       setSelectedStudentId(res.student.id);

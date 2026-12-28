@@ -73,6 +73,12 @@ export const DashboardModule: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {bootstrap?.organization?.settings?.setupCompleted === false && can('settings.manage') && (
+        <div className="flex items-center justify-between gap-3 p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950">
+          <span><strong>Finish setting up your school.</strong> Timetable, fees, grading, classes and subjects are still on their defaults.</span>
+          <button type="button" onClick={() => window.dispatchEvent(new Event('open-setup'))} className="px-3 py-1.5 bg-indigo-800 text-white font-semibold rounded cursor-pointer whitespace-nowrap">Continue setup</button>
+        </div>
+      )}
       <PageHeader
         title="Executive School Dashboard"
         subtitle={`${bootstrap?.organization?.name} · Academic Year ${

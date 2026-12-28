@@ -108,6 +108,23 @@ const AcademicsScreen: React.FC = () => {
     }
   };
 
+  // Brings last year's fee structures and teacher allocations into this year.
+  const handleCopySetup = async (year: any) => {
+    const others = data.academicYears.filter((y: any) => y.id !== year.id);
+    const name = window.prompt(`Copy fee structures and teacher allocations into ${year.name} from which year?\n${others.map((y: any) => y.name).join(', ')}`, others.find((y: any) => y.isActive)?.name || '');
+    const from = others.find((y: any) => y.name === name?.trim());
+    if (!from) return name === null ? undefined : notify('Type one of the year names exactly.', 'error');
+    setSaving(true);
+    try {
+      const res = await apiFetch(`/api/academics/years/${year.id}/copy-setup`, { method: 'POST', body: JSON.stringify({ fromYearId: from.id }) });
+      notify(`Copied ${res.feeStructures} fee structures and ${res.teacherAllocations} teacher allocations.`);
+    } catch (err: any) {
+      notify(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleActivateYear = async (year: any) => {
     if (!window.confirm(`Make ${year.name} the current academic year for everyone, on the web and in the mobile app?`)) return;
     setSaving(true);
@@ -459,9 +476,14 @@ const AcademicsScreen: React.FC = () => {
                   <StatusLabel status="active" />
                 ) : (
                   can('settings.manage') && (
-                    <button onClick={() => handleActivateYear(y)} disabled={saving} className="px-3 py-1 border border-slate-200 font-medium rounded cursor-pointer disabled:opacity-60">
-                      Activate
-                    </button>
+                    <div className="flex gap-2">
+                      <button onClick={() => handleCopySetup(y)} disabled={saving} className="px-3 py-1 border border-slate-200 font-medium rounded cursor-pointer disabled:opacity-60">
+                        Copy setup from…
+                      </button>
+                      <button onClick={() => handleActivateYear(y)} disabled={saving} className="px-3 py-1 border border-slate-200 font-medium rounded cursor-pointer disabled:opacity-60">
+                        Activate
+                      </button>
+                    </div>
                   )
                 )}
               </div>

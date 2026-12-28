@@ -19,12 +19,14 @@ import {
   libraryBooks,
   transportRoutes,
   sections,
+  classes,
   academicYears,
 } from '../../db/schema.ts';
 import { type ErpRequest, type ErpUserContext, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog, sanitizeCsvCell } from '../audit.ts';
 import { checkIds, isoDate, Refused, sendError } from '../guard.ts';
 import { campusSection, nextRollNumber, type Tx } from '../scope.ts';
+import { provisionFamilyLogins, type FamilyRow } from '../familyLogins.ts';
 import { todayPK } from '../../lib/today.ts';
 
 export const admissionsStudentsRouter = Router();
@@ -82,7 +84,16 @@ async function enrol(tx: Tx, ctx: ErpUserContext, section: typeof sections.$infe
       })),
     )
     .returning();
-  return { student: created[0], enrollment: enrollments[0] };
+  const family: FamilyRow[] = rows.map((r, i) => ({
+    studentId: created[i].id,
+    firstName: created[i].firstName,
+    lastName: created[i].lastName,
+    rollNumber: enrollments[i].rollNumber,
+    guardianId: r.guardianId,
+    guardianName: r.guardian.fullName,
+    guardianPhone: r.guardian.primaryPhone,
+  }));
+  return { student: created[0], enrollment: enrollments[0], family };
 }
 
 // ============================================================================
@@ -351,7 +362,8 @@ admissionsStudentsRouter.post(
         newValues: { admissionNumber: result.student.admissionNumber },
       });
 
-      res.status(201).json(result);
+      const { family, ...enrolled } = result;
+      res.status(201).json({ ...enrolled, ...(await provisionFamilyLogins(ctx, family)) });
     } catch (err) {
       sendError(res, err, 'Convert admission error', 'Unable to convert admission to enrolled student.');
     }
@@ -618,9 +630,45 @@ admissionsStudentsRouter.post(
         newValues: { admissionNumber: created.student.admissionNumber },
       });
 
-      res.status(201).json(created);
+      const { family, ...enrolled } = created;
+      res.status(201).json({ ...enrolled, ...(await provisionFamilyLogins(ctx, family)) });
     } catch (err) {
       sendError(res, err, 'Create student error', 'Unable to create student record.', 'This admission number is already in use.');
+    }
+  },
+);
+
+// Retry for a section: makes the sign-ins any of its students or parents are missing (also covers students enrolled before this existed).
+admissionsStudentsRouter.post(
+  '/students/provision-logins',
+  requirePermission('settings.manage'),
+  async (req: ErpRequest, res) => {
+    try {
+      const ctx = req.ctx!;
+      const section = await campusSection(db, ctx.organizationId, ctx.activeCampusId, req.body?.sectionId);
+      const rows = await db
+        .select({ s: students, rollNumber: studentEnrollments.rollNumber, g: guardians })
+        .from(studentEnrollments)
+        .innerJoin(students, eq(students.id, studentEnrollments.studentId))
+        .innerJoin(studentGuardians, and(eq(studentGuardians.studentId, students.id), eq(studentGuardians.isPrimary, true)))
+        .innerJoin(guardians, eq(guardians.id, studentGuardians.guardianId))
+        .where(and(eq(studentEnrollments.sectionId, section.id), eq(studentEnrollments.isCurrent, true), eq(students.status, 'active')));
+      const family: FamilyRow[] = rows
+        .filter((r) => !r.s.profileId || !r.g.profileId)
+        .map((r) => ({
+          studentId: r.s.id,
+          firstName: r.s.firstName,
+          lastName: r.s.lastName,
+          rollNumber: r.rollNumber,
+          guardianId: r.g.id,
+          guardianName: r.g.fullName,
+          guardianPhone: r.g.primaryPhone,
+          hasStudentLogin: !!r.s.profileId,
+          hasParentLogin: !!r.g.profileId,
+        }));
+      res.json({ checked: family.length, ...(await provisionFamilyLogins(ctx, family)) });
+    } catch (err) {
+      sendError(res, err, 'Provision logins error', 'Unable to create the missing logins.');
     }
   },
 );
@@ -927,7 +975,27 @@ admissionsStudentsRouter.post(
           guardian: { fullName: field('guardianName', 'guardian name'), primaryPhone: phone },
         };
       });
-      await db.transaction(async (tx) => enrol(tx, ctx, await campusSection(tx, ctx.organizationId, ctx.activeCampusId, req.body?.sectionId), people));
+      // A row may name its own class and section; the rest go to the section chosen in the form.
+      const place = await db
+        .select({ id: sections.id, name: sections.name, className: classes.name })
+        .from(sections)
+        .innerJoin(classes, eq(classes.id, sections.classId))
+        .where(and(eq(sections.organizationId, ctx.organizationId), eq(sections.campusId, ctx.activeCampusId)));
+      const norm = (t: unknown) => String(t ?? '').trim().toLowerCase();
+      const sectionOf = rows.map((r, i) => {
+        if (!norm(r?.class) && !norm(r?.section)) return String(req.body?.sectionId);
+        const hit = place.find((s) => norm(s.className) === norm(r.class) && norm(s.name) === norm(r.section));
+        if (!hit) throw new Refused(400, `Row ${i + 1}: there is no section "${r.class} ${r.section}" on this campus.`);
+        return hit.id;
+      });
+      const family = await db.transaction(async (tx) => {
+        const all: FamilyRow[] = [];
+        for (const sectionId of new Set(sectionOf)) {
+          const section = await campusSection(tx, ctx.organizationId, ctx.activeCampusId, sectionId);
+          all.push(...(await enrol(tx, ctx, section, people.filter((_, i) => sectionOf[i] === sectionId))).family);
+        }
+        return all;
+      });
 
       await writeAuditLog({
         organizationId: ctx.organizationId,
@@ -939,7 +1007,7 @@ admissionsStudentsRouter.post(
         tableName: 'students',
         newValues: { count: people.length },
       });
-      res.status(201).json({ ok: true, imported: people.length });
+      res.status(201).json({ ok: true, imported: people.length, ...(await provisionFamilyLogins(ctx, family)) });
     } catch (err) {
       sendError(res, err, 'Bulk import error', 'Unable to import student records.');
     }
