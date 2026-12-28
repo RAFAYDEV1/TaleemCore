@@ -2,7 +2,7 @@ import { Router, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { eq, and, desc, asc, inArray, lte, notInArray } from 'drizzle-orm';
+import { eq, ne, and, desc, asc, inArray, lte, notInArray } from 'drizzle-orm';
 import { todayPK } from '../../lib/today.ts';
 import { db } from '../../db/index.ts';
 import {
@@ -954,6 +954,81 @@ examsLmsRouter.post('/lms/assignments', requirePermission('lms.manage'), async (
     res.status(201).json({ assignment: created });
   } catch (err) {
     sendError(res, err, 'Create assignment error', 'Unable to publish assignment.');
+  }
+});
+
+// Most homework is handwritten, so the teacher only announces it: the section's students and their parents get a notice.
+examsLmsRouter.post('/lms/homework-notice', requirePermission('lms.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const owner = await lmsOwner(ctx, req.body);
+    const details = String(req.body?.details || '').trim().slice(0, 1000);
+    const due = req.body?.dueDate ? isoDate(req.body.dueDate) : null;
+    if (req.body?.dueDate && !due) throw new Refused(400, 'Choose a valid due date.');
+    const [subject] = await db.select({ name: subjects.name }).from(subjects).where(eq(subjects.id, owner.subjectId));
+    const kids = await db
+      .select({ no: students.admissionNumber })
+      .from(studentEnrollments)
+      .innerJoin(students, eq(students.id, studentEnrollments.studentId))
+      .where(and(eq(studentEnrollments.sectionId, owner.sectionId), eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId), eq(studentEnrollments.isCurrent, true), eq(students.status, 'active')));
+    // A label naming "(admission number)" is how a notice reaches just those families.
+    const noticeGroup = crypto.randomUUID();
+    const notice = {
+      noticeGroup,
+      organizationId: ctx.organizationId,
+      campusId: ctx.activeCampusId,
+      channel: 'in_app',
+      deliveryStatus: 'delivered',
+      eventCode: 'HOMEWORK_NOTICE',
+      title: `Homework: ${subject?.name ?? 'Subject'} - ${owner.title}`,
+      message: [details, due && `Due ${due}.`].filter(Boolean).join(' ') || 'Check your notebook for today\'s homework.',
+    };
+    // The second row is the sender's own copy: teachers only see notices addressed to them or to their audience.
+    const [created] = await db
+      .insert(notifications)
+      .values([
+        { ...notice, recipientLabel: `Homework ${kids.map((k) => `(${k.no})`).join(' ')}` },
+        { ...notice, recipientProfileId: ctx.profileId, pushedAt: new Date(), recipientLabel: 'Homework you announced', title: `Sent: ${notice.title}` },
+      ])
+      .returning();
+    res.status(201).json({ notice: created, notified: kids.length });
+  } catch (err) {
+    sendError(res, err, 'Homework notice error', 'Unable to send the homework notice.');
+  }
+});
+
+/** The sender's own copy of a homework notice, which is what they edit or delete; the families' copy shares its group. */
+async function ownHomeworkNotice(ctx: ErpUserContext, id: string) {
+  const [mine] = await db
+    .select()
+    .from(notifications)
+    .where(and(eq(notifications.id, id), eq(notifications.organizationId, ctx.organizationId), eq(notifications.eventCode, 'HOMEWORK_NOTICE'), eq(notifications.recipientProfileId, ctx.profileId)));
+  if (!mine?.noticeGroup) throw new Refused(404, 'Homework notice not found.');
+  return mine;
+}
+
+examsLmsRouter.patch('/lms/homework-notice/:id', requirePermission('lms.manage'), async (req: ErpRequest, res) => {
+  try {
+    const mine = await ownHomeworkNotice(req.ctx!, String(req.params.id));
+    const title = String(req.body?.title || '').trim().slice(0, 200);
+    const message = String(req.body?.message || '').trim().slice(0, 1200);
+    if (!title || !message) throw new Refused(400, 'A title and a message are required.');
+    const group = and(eq(notifications.noticeGroup, mine.noticeGroup!), eq(notifications.organizationId, mine.organizationId));
+    await db.update(notifications).set({ title, message }).where(and(group, ne(notifications.id, mine.id)));
+    await db.update(notifications).set({ title: `Sent: ${title}`, message }).where(eq(notifications.id, mine.id));
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Edit homework notice error', 'Unable to edit the homework notice.');
+  }
+});
+
+examsLmsRouter.delete('/lms/homework-notice/:id', requirePermission('lms.manage'), async (req: ErpRequest, res) => {
+  try {
+    const mine = await ownHomeworkNotice(req.ctx!, String(req.params.id));
+    await db.delete(notifications).where(and(eq(notifications.noticeGroup, mine.noticeGroup!), eq(notifications.organizationId, mine.organizationId)));
+    res.json({ ok: true });
+  } catch (err) {
+    sendError(res, err, 'Delete homework notice error', 'Unable to delete the homework notice.');
   }
 });
 

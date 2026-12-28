@@ -18,6 +18,8 @@ import {
 // ============================================================================
 
 export interface SchoolSettingsConfig {
+  /** False until the admin finishes the first-login setup; missing on schools that existed before it. */
+  setupCompleted?: boolean;
   workingDays: number[];
   schoolStartTime: string;
   schoolEndTime: string;
@@ -1062,6 +1064,8 @@ export const notifications = pgTable('notifications', {
   message: text('message').notNull(),
   isRead: boolean('is_read').notNull().default(false), // legacy org-wide flag; per-user state is in notification_reads
   pushedAt: timestamp('pushed_at', { withTimezone: true }),
+  /** Ties a homework notice for families to the sender's own copy, so both can be edited or deleted together. */
+  noticeGroup: uuid('notice_group'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

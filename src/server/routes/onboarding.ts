@@ -95,6 +95,7 @@ export async function onboard(req: AuthRequest, res: Response): Promise<void> {
           isDemo: false,
           isActive: true,
           settings: {
+            setupCompleted: false,
             workingDays: [1, 2, 3, 4, 5, 6],
             schoolStartTime: '08:00',
             schoolEndTime: '14:00',
