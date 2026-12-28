@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { initials, statusTone, todayPeriods } from '../src/format';
+import { initials, statusTone, todayPeriods } from '../src/format.ts';
 
 test('initials come from the first and last name', () => {
   assert.equal(initials('Ali Raza Khan'), 'AK');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { formatDate, formatTime, toIsoDate, fromIsoDate, isEmail, weekDays } from '../src/format';
-import { applyPalette, colors, tones } from '../src/theme';
+import { formatDate, formatTime, toIsoDate, fromIsoDate, isEmail, weekDays } from '../src/format.ts';
+import { applyPalette, colors, tones } from '../src/theme.ts';
 
 const luminance = (hex: string) => {
   const full = hex.length === 4 ? hex.replace(/[0-9a-f]/gi, '$&$&') : hex;
