@@ -13,3 +13,7 @@ coverage/
 # Vercel / build output
 server-dist/
 .vercel
+
+demo/
+# Local Claude Code worktrees
+.claude/worktrees/
