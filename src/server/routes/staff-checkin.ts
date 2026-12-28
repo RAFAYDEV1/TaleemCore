@@ -1,6 +1,6 @@
 // Staff check themselves in and out from their phone, at school. School admins set where "school" is.
 import { Router } from 'express';
-import { and, eq, gte, isNull, lte } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { employees, organizations, staffAttendance } from '../../db/schema.ts';
 import { type ErpRequest, hasPermission, requirePermission } from '../rbac.ts';
@@ -96,11 +96,20 @@ staffCheckinRouter.post('/mobile/check-in', async (req: ErpRequest, res) => {
       })
       .onConflictDoNothing()
       .returning();
-    if (!saved) {
+    if (saved) {
+      res.json({ ok: true, status, checkIn: time, lateMinutes });
+      return;
+    }
+    // Marked as arrived by the office without a time: record the time and keep their status.
+    const [filled] = await db.update(staffAttendance)
+      .set({ checkInAt: new Date() })
+      .where(and(eq(staffAttendance.employeeId, employee.id), eq(staffAttendance.attendanceDate, date), isNull(staffAttendance.checkInAt), inArray(staffAttendance.status, ['present', 'late', 'half_day'])))
+      .returning();
+    if (!filled) {
       const row = await todaysRow(employee.id);
       throw new Refused(409, row.checkInAt ? 'You have already checked in today.' : `Today is already marked as ${row.status.replace('_', ' ')}. Ask your school admin.`);
     }
-    res.json({ ok: true, status, checkIn: time, lateMinutes });
+    res.json({ ok: true, status: filled.status, checkIn: time, lateMinutes: filled.lateMinutes });
   } catch (err) {
     sendError(res, err, 'Check-in error', 'Unable to check you in.');
   }

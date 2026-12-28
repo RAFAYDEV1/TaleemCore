@@ -326,10 +326,6 @@ async function runDemoSeed(): Promise<string> {
           { name: 'Conveyance Allowance', amount: 3500 },
         ],
         deductions: [{ name: 'EOBI / Provident Fund', amount: 1500 }],
-        salaryAdvances:
-          i === 0
-            ? [{ id: 'adv-1', amount: 30000, remaining: 15000, monthlyDeduction: 5000, reason: 'Family medical advance', status: 'active' }]
-            : [],
       })),
     )
     .returning();

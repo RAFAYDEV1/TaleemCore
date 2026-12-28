@@ -31,6 +31,7 @@ import { writeAuditLog } from '../audit.ts';
 import { checkIds, isoDate, Refused, sendError, UUID } from '../guard.ts';
 import { buildReportCards } from '../results.ts';
 import { campusSection, teacherSections } from '../scope.ts';
+import { attendanceRate } from '../../lib/attendanceRate.ts';
 
 export const examsLmsRouter = Router();
 checkIds(examsLmsRouter, 'id', 'reportCardId');
@@ -181,8 +182,7 @@ async function computeStudentAttendanceSummaries(params: {
   for (const sid of Object.keys(map)) {
     const e = map[sid];
     if (e.totalDays > 0) {
-      const attendedUnits = e.presentDays + e.lateDays + e.halfDays * 0.5;
-      e.attendanceRate = Number(((attendedUnits / e.totalDays) * 100).toFixed(1));
+      e.attendanceRate = attendanceRate(e.presentDays + e.lateDays + e.halfDays * 0.5, e.totalDays)!;
     }
   }
 

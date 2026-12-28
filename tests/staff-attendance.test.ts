@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dayStatus, distanceMetres, historyStatus } from '../src/server/staffAttendance.ts';
 import { newSchool, startApp } from './school.ts';
-import { pool } from '../src/db/index.ts';
+import { and, eq } from 'drizzle-orm';
+import { db, pool } from '../src/db/index.ts';
+import { organizations, staffAttendance } from '../src/db/schema.ts';
+import { todayPK } from '../src/lib/today.ts';
 
 const hours = { schoolStartTime: '08:00', schoolEndTime: '14:00', lateGraceMinutes: 15, halfDayAfterMinutes: 120 };
 
@@ -77,6 +80,57 @@ test('admin sets the location once; staff check in and out only from there', asy
     assert.equal((await admin('POST', '/attendance/staff/bulk', { date: mine.date, entries: [{ ...changed, remarks: 'Was on duty elsewhere' }] })).status, 200);
   } finally {
     app.close();
-    await pool.end();
   }
 });
+
+test('kiosk and register days can still be checked out, and only office staff mark staff', async () => {
+  const app = await startApp();
+  try {
+    const school = await newSchool(app);
+    const { school_admin: admin, teacher } = school.users;
+    const here = { latitude: 31.5204, longitude: 74.3587, accuracy: 10 };
+    await admin('PATCH', '/settings/organization', { settings: { workingDays: [0, 1, 2, 3, 4, 5, 6] } });
+    await admin('PUT', '/mobile/campus-location', here);
+    const today = todayPK();
+    const rowFor = async (employeeId: string, date = today) =>
+      (await db.select().from(staffAttendance).where(and(eq(staffAttendance.employeeId, employeeId), eq(staffAttendance.attendanceDate, date))))[0];
+    const roster = async (date = today) => (await admin('GET', `/attendance/staff?date=${date}`)).body.roster;
+
+    const scan = { code: school.teacher.employeeCode, date: '2026-01-05', checkInTime: '07:00' };
+    assert.equal((await teacher('POST', '/attendance/kiosk-checkin', scan)).status, 403, 'teachers cannot mark staff');
+
+    // The office marks the teacher present by hand: the phone adds the time and keeps that status.
+    assert.equal((await admin('POST', '/attendance/staff/bulk', { date: today, entries: [{ employeeId: school.teacher.id, status: 'present' }] })).status, 200);
+    const inReply = await teacher('POST', '/mobile/check-in', here);
+    assert.equal(inReply.status, 200, JSON.stringify(inReply.body));
+    assert.equal(inReply.body.status, 'present');
+    assert.equal((await teacher('POST', '/mobile/check-out', here)).status, 200);
+
+    // A kiosk scan uses the server's clock and records a check-in time.
+    const scanned = await admin('POST', '/attendance/kiosk-checkin', { ...scan, code: school.other.employeeCode });
+    assert.equal(scanned.status, 200, JSON.stringify(scanned.body));
+    assert.equal(scanned.body.record.date, today);
+    assert.ok((await rowFor(school.other.id)).checkInAt);
+
+    // Re-saving an unchanged register leaves the phone's own day alone, so check-out still works it out.
+    await db.delete(staffAttendance).where(eq(staffAttendance.employeeId, school.teacher.id));
+    assert.equal((await teacher('POST', '/mobile/check-in', here)).status, 200);
+    assert.equal((await admin('POST', '/attendance/staff/bulk', { date: today, entries: await roster() })).status, 200);
+    assert.equal((await teacher('POST', '/mobile/check-out', here)).body.status, 'half_day');
+
+    // Nobody recorded a past working day: it reads as absent, and saving the register does not write that down.
+    const newcomer = await school.addStaff('Nida', { joiningDate: '2026-01-01' });
+    const [org] = await db.select().from(organizations).where(eq(organizations.id, school.orgId));
+    const location = { ...org.settings.campusLocations![school.campusId], since: '2026-01-01' };
+    await db.update(organizations).set({ settings: { ...org.settings, campusLocations: { [school.campusId]: location } } }).where(eq(organizations.id, org.id));
+    const past = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
+    const rows = await roster(past);
+    assert.equal(rows.find((r: any) => r.employeeId === newcomer.id).status, 'absent');
+    assert.equal((await admin('POST', '/attendance/staff/bulk', { date: past, entries: rows })).status, 200);
+    assert.equal(await rowFor(newcomer.id, past), undefined);
+  } finally {
+    app.close();
+  }
+});
+
+test.after(() => pool.end());

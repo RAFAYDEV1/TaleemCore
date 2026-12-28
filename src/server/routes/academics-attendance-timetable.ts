@@ -1,5 +1,5 @@
 import { Router, type Response } from 'express';
-import { eq, and, desc, asc, inArray, lte, notInArray } from 'drizzle-orm';
+import { eq, and, desc, asc, inArray, lte, notInArray, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   academicYears,
@@ -26,8 +26,11 @@ import { ATTENDANCE_STATUSES, checkCorrection, decide, familyNotices } from '../
 import { writeAuditLog } from '../audit.ts';
 import { checkIds, isoDate, Refused, sendError } from '../guard.ts';
 import { campusSection, teacherSections } from '../scope.ts';
-import { dispatchSmsNotification } from '../sms.ts';
+import { dispatchSmsInBatches } from '../sms.ts';
+import { workingDayTest } from '../approvals.ts';
+import { historyStatus } from '../staffAttendance.ts';
 import { todayPK, timePK } from '../../lib/today.ts';
+import { attendanceRate, attendedDays } from '../../lib/attendanceRate.ts';
 
 export const academicsAttendanceTimetableRouter = Router();
 checkIds(academicsAttendanceTimetableRouter, 'id');
@@ -569,27 +572,23 @@ academicsAttendanceTimetableRouter.post(
           .where(inArray(studentGuardians.studentId, stuIds));
         const gMap = new Map(gLinks.map((g) => [g.studentId, g]));
 
-        // Ten at a time, so a large school finishes inside the serverless time limit.
-        for (let i = 0; i < stuRows.length; i += 10) {
-          const results = await Promise.all(
-            stuRows.slice(i, i + 10).map((st) => {
-              const g = gMap.get(st.id);
-              const phone = g?.phone || st.emergencyContact;
-              if (!phone) return { sent: false };
-              return dispatchSmsNotification({
-                organizationId: ctx.organizationId,
-                campusId: ctx.activeCampusId,
-                recipientPhone: phone,
-                recipientName: g?.name || `${st.firstName} ${st.lastName} Guardian`,
-                eventCode: 'ATTENDANCE_ABSENT_SMS',
-                title: `Absent Alert (${date})`,
-                message: `${org.name}: ${st.firstName} ${st.lastName} (${st.admissionNumber}) was marked ABSENT on ${date}. Please contact school administration if unexpected.`,
-              }).catch(() => ({ sent: false }));
-            }),
-          );
-          smsSent += results.filter((r) => r.sent).length;
-          smsFailed += results.filter((r) => !r.sent).length;
-        }
+        const sms = await dispatchSmsInBatches(stuRows.flatMap((st) => {
+          const g = gMap.get(st.id);
+          const phone = g?.phone || st.emergencyContact;
+          if (!phone) return [];
+          return [{
+            organizationId: ctx.organizationId,
+            campusId: ctx.activeCampusId,
+            recipientPhone: phone,
+            recipientName: g?.name || `${st.firstName} ${st.lastName} Guardian`,
+            eventCode: 'ATTENDANCE_ABSENT_SMS',
+            title: `Absent Alert (${date})`,
+            message: `${org.name}: ${st.firstName} ${st.lastName} (${st.admissionNumber}) was marked ABSENT on ${date}. Please contact school administration if unexpected.`,
+          }];
+        }));
+        smsSent = sms.sent;
+        // Not reached in time, or no phone number: either way nobody was told.
+        smsFailed = sms.failed + sms.skipped + stuRows.filter((st) => !gMap.get(st.id)?.phone && !st.emergencyContact).length;
       }
 
       await writeAuditLog({
@@ -643,16 +642,24 @@ academicsAttendanceTimetableRouter.get(
           ),
         );
       const markedMap = Object.fromEntries(marked.map((m) => [m.employeeId, m]));
+      // Someone nobody recorded is absent once the school day is over, the same rule the phone app uses.
+      const [org] = await db.select().from(organizations).where(eq(organizations.id, ctx.organizationId)).limit(1);
+      const since = org.settings.campusLocations?.[ctx.activeCampusId]?.since;
+      const working = (await workingDayTest(db, ctx.organizationId))(dateStr);
+      const absent = !!since && dateStr >= since && dateStr <= todayPK()
+        && historyStatus({ date: dateStr, today: todayPK(), now: timePK(), endTime: org.settings.schoolEndTime, working }) === 'absent';
+      const noShow = (e: (typeof emps)[number]) => !markedMap[e.id] && absent && dateStr >= e.joiningDate;
 
       res.json({
         date: dateStr,
         roster: emps.map((e) => ({
+          derived: noShow(e),
           employeeId: e.id,
           employeeCode: e.employeeCode,
           fullName: `${e.firstName} ${e.lastName}`,
           designation: e.designation,
           department: e.department,
-          status: markedMap[e.id]?.status || 'unmarked',
+          status: markedMap[e.id]?.status || (noShow(e) ? 'absent' : 'unmarked'),
           lateMinutes: markedMap[e.id]?.lateMinutes || 0,
           source: markedMap[e.id]?.source || 'manual',
           remarks: markedMap[e.id]?.remarks || '',
@@ -691,8 +698,14 @@ academicsAttendanceTimetableRouter.post(
         return row?.checkInAt && row.status !== e.status && !String(e.remarks ?? '').trim();
       });
       if (unexplained) throw new Refused(400, 'Give a reason for changing a day the person checked in.');
+      // Rows nobody changed are left alone: rewriting markedBy would stop check-out from working out the day.
+      const changed = entries.filter((e) => {
+        const row = existing.find((r) => r.employeeId === e.employeeId);
+        if (!row) return !(e.derived && e.status === 'absent' && !String(e.remarks ?? '').trim());
+        return row.status !== e.status || row.lateMinutes !== (Number(e.lateMinutes) || 0) || (row.remarks ?? '') !== (e.remarks ?? '');
+      });
       await db.transaction(async (tx) => {
-        for (const item of entries) {
+        for (const item of changed) {
           await tx
             .insert(staffAttendance)
             .values({
@@ -725,7 +738,7 @@ academicsAttendanceTimetableRouter.post(
         action: 'MARK_STAFF_ATTENDANCE',
         module: 'attendance',
         tableName: 'staff_attendance',
-        newValues: { date, count: entries.length },
+        newValues: { date, count: changed.length },
       });
       res.json({ ok: true });
     } catch (err) {
@@ -951,9 +964,7 @@ academicsAttendanceTimetableRouter.get(
       for (const row of allStuAtt) {
         if (!attByStudent[row.studentId]) attByStudent[row.studentId] = { present: 0, total: 0 };
         attByStudent[row.studentId].total += 1;
-        if (row.status === 'present' || row.status === 'late') {
-          attByStudent[row.studentId].present += 1;
-        }
+        attByStudent[row.studentId].present += attendedDays([row]);
       }
 
       const lowAttendanceAlerts = enrs
@@ -961,7 +972,7 @@ academicsAttendanceTimetableRouter.get(
         .map((e) => {
           const stats = attByStudent[e.student.id];
           if (!stats || stats.total === 0) return null;
-          const pct = Number(((stats.present / stats.total) * 100).toFixed(1));
+          const pct = attendanceRate(stats.present, stats.total)!;
           if (pct >= config.attendanceLowThreshold) return null;
           return {
             studentId: e.student.id,
@@ -1103,8 +1114,8 @@ academicsAttendanceTimetableRouter.post(
       if (rawCode.startsWith('TALEEMCORE:STU:') || rawCode.startsWith('TALEEMCORE:EMP:')) {
         rawCode = rawCode.split(':').slice(2).join(':').trim();
       }
-      const dateStr = registerDate(req.body?.date || todayPK());
-      const checkInTime = String(req.body?.checkInTime || timePK());
+      let dateStr = registerDate(req.body?.date || todayPK());
+      let checkInTime = String(req.body?.checkInTime || timePK());
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(checkInTime)) throw new Refused(400, 'Check-in time must look like 08:15.');
 
       if (!rawCode) {
@@ -1122,6 +1133,17 @@ academicsAttendanceTimetableRouter.post(
       if (!qrEnabled) {
         res.status(403).json({ error: 'QR / Kiosk check-in is currently disabled in Attendance Portal Configuration.' });
         return;
+      }
+
+      // Staff are stamped by the server, and only by whoever manages staff attendance: nobody backdates their own day.
+      const managesStaff = hasPermission(ctx.permissions, 'staff.manage') || hasPermission(ctx.permissions, 'attendance.approve');
+      const isStaffCode = (await db.select({ code: employees.employeeCode }).from(employees)
+        .where(and(eq(employees.organizationId, ctx.organizationId), eq(employees.campusId, ctx.activeCampusId))))
+        .some((e) => e.code.toUpperCase() === rawCode);
+      if (isStaffCode) {
+        if (!managesStaff) throw new Refused(403, 'Forbidden: You cannot mark staff attendance. Check in from the mobile app.');
+        dateStr = todayPK();
+        checkInTime = timePK();
       }
 
       const startMins = parseTimeToMinutes(org?.settings?.schoolStartTime || '07:45');
@@ -1231,6 +1253,7 @@ academicsAttendanceTimetableRouter.post(
             source: 'qr_kiosk',
             markedBy: ctx.profileId,
             remarks: `Kiosk check-in at ${checkInTime}`,
+            checkInAt: new Date(),
           })
           .onConflictDoUpdate({
             target: [staffAttendance.employeeId, staffAttendance.attendanceDate],
@@ -1240,10 +1263,16 @@ academicsAttendanceTimetableRouter.post(
               source: 'qr_kiosk',
               remarks: `Kiosk check-in at ${checkInTime}`,
               markedBy: ctx.profileId,
+              checkInAt: new Date(),
             },
             setWhere: notInArray(staffAttendance.status, arrived),
           })
           .returning({ status: staffAttendance.status });
+        // Already marked as arrived by hand: the scan still supplies the time they came in.
+        if (!saved) {
+          await db.update(staffAttendance).set({ checkInAt: new Date() })
+            .where(and(eq(staffAttendance.employeeId, matchedEmp.id), eq(staffAttendance.attendanceDate, dateStr), isNull(staffAttendance.checkInAt), inArray(staffAttendance.status, arrived)));
+        }
         const [earlier] = saved
           ? []
           : await db

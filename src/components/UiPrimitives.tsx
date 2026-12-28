@@ -9,7 +9,7 @@ export const StatusLabel: React.FC<{ status: string }> = ({ status }) => {
     cls = 'text-emerald-800 bg-emerald-50 border-emerald-200';
   } else if (['partial', 'pending', 'under_review', 'marks_entry', 'late', 'in_progress', 'issued', 'pending_configuration', 'pending_gateway_confirmation'].includes(s)) {
     cls = 'text-amber-800 bg-amber-50 border-amber-200';
-  } else if (['overdue', 'absent', 'rejected', 'withdrawn', 'failed', 'unpaid'].includes(s)) {
+  } else if (['overdue', 'absent', 'rejected', 'withdrawn', 'failed', 'unpaid', 'left', 'reversed'].includes(s)) {
     cls = 'text-rose-800 bg-rose-50 border-rose-200';
   } else if (['new', 'draft', 'scheduled', 'enrolled', 'promoted', 'dispatched', 'sandbox_dispatched'].includes(s)) {
     cls = 'text-indigo-800 bg-indigo-50 border-indigo-200';

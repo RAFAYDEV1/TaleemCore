@@ -44,8 +44,9 @@ import { announcementsFor, loadNotifications, markNotificationsRead } from '../n
 import { type ErpRequest, type ErpUserContext, clearContextCache, hasPermission, requirePermission } from '../rbac.ts';
 import { auditScope, writeAuditLog } from '../audit.ts';
 import { checkIds, isoDate, Refused, sendError, UUID } from '../guard.ts';
-import { invoiceView, onlinePaymentsLive } from '../invoices.ts';
-import { dispatchSmsNotification, getSmsGatewayStatus, normalizePhoneE164 } from '../sms.ts';
+import { invoiceStatus, invoiceView, onlinePaymentsLive } from '../invoices.ts';
+import { studentRecords } from '../studentRecords.ts';
+import { dispatchSmsInBatches, getSmsGatewayStatus, normalizePhoneE164 } from '../sms.ts';
 import { resolveGatewayFlags } from '../paymentGateways.ts';
 import { todayPK } from '../../lib/today.ts';
 
@@ -510,59 +511,7 @@ operationsPortalsSettingsRouter.get(
         return;
       }
 
-      const childStudents = await db
-        .select()
-        .from(students)
-        .where(and(eq(students.organizationId, ctx.organizationId), inArray(students.id, ctx.linkedStudentIds)));
-
-      const enrs = await db
-        .select()
-        .from(studentEnrollments)
-        .where(
-          and(
-            eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
-            inArray(studentEnrollments.studentId, ctx.linkedStudentIds),
-          ),
-        );
-
-      const childAtt = await db
-        .select()
-        .from(studentAttendance)
-        // Same days as the mobile app: this year, up to today (approved leave is recorded ahead of time).
-        .where(and(inArray(studentAttendance.studentId, ctx.linkedStudentIds), eq(studentAttendance.academicYearId, ctx.activeAcademicYearId), lte(studentAttendance.attendanceDate, todayPK())))
-        .orderBy(desc(studentAttendance.attendanceDate));
-
-      const childInvoices = await db
-        .select()
-        .from(invoices)
-        .where(inArray(invoices.studentId, ctx.linkedStudentIds))
-        .orderBy(desc(invoices.billingMonth));
-
-      const childPayments = await db
-        .select()
-        .from(payments)
-        .where(inArray(payments.studentId, ctx.linkedStudentIds))
-        .orderBy(desc(payments.paymentDate));
-
-      const childReports = await db
-        .select({
-          report: reportCards,
-          exam: examinations,
-        })
-        .from(reportCards)
-        .innerJoin(examinations, eq(reportCards.examinationId, examinations.id))
-        .where(inArray(reportCards.studentId, ctx.linkedStudentIds));
-
-      const sectionIds = Array.from(new Set(enrs.map((e) => e.sectionId)));
-      const childTimetable =
-        sectionIds.length > 0
-          ? await db.select().from(timetableEntries).where(and(inArray(timetableEntries.sectionId, sectionIds), eq(timetableEntries.academicYearId, ctx.activeAcademicYearId)))
-          : [];
-      const childHomework =
-        sectionIds.length > 0
-          ? await db.select().from(assignments).where(and(inArray(assignments.sectionId, sectionIds), eq(assignments.academicYearId, ctx.activeAcademicYearId)))
-          : [];
-      const childSubmissions = await db.select().from(assignmentSubmissions).where(inArray(assignmentSubmissions.studentId, ctx.linkedStudentIds));
+      const children = await studentRecords(ctx, ctx.linkedStudentIds);
 
       const orgAnnouncements = await announcementsFor(ctx, 10);
 
@@ -572,22 +521,7 @@ operationsPortalsSettingsRouter.get(
         paymentGateways: resolveGatewayFlags(org?.settings?.paymentGateways),
         onlinePaymentsLive: onlinePaymentsLive(org),
         gradingScales: org?.gradingScales || [],
-        children: childStudents.map((st) => {
-          const enr = enrs.find((e) => e.studentId === st.id) || null;
-          return {
-            student: st,
-            enrollment: enr,
-            attendance: childAtt.filter((a) => a.studentId === st.id),
-            invoices: childInvoices
-              .filter((i) => i.studentId === st.id)
-              .map(invoiceView(org)),
-            payments: childPayments.filter((p) => p.studentId === st.id),
-            reportCards: childReports.filter((r) => r.report.studentId === st.id),
-            timetable: enr ? childTimetable.filter((t) => t.sectionId === enr.sectionId) : [],
-            assignments: enr ? childHomework.filter((h) => h.sectionId === enr.sectionId) : [],
-            submissions: childSubmissions.filter((s) => s.studentId === st.id),
-          };
-        }),
+        children: children.map(({ materials: _m, quizzes: _q, quizAttempts: _a, libraryIssues: _l, ...child }) => ({ ...child, invoices: child.invoices.map(invoiceView(org)) })),
         announcements: orgAnnouncements,
       });
     } catch (err) {
@@ -608,61 +542,12 @@ operationsPortalsSettingsRouter.get(
         return;
       }
 
-      const [student] = await db
-        .select()
-        .from(students)
-        .where(and(eq(students.id, ctx.linkedStudentId), eq(students.organizationId, ctx.organizationId)))
-        .limit(1);
-
-      if (!student) {
+      const [record] = await studentRecords(ctx, [ctx.linkedStudentId]);
+      if (!record) {
         res.status(404).json({ error: 'Student profile not found.' });
         return;
       }
-
-      const [enr] = await db
-        .select()
-        .from(studentEnrollments)
-        .where(
-          and(
-            eq(studentEnrollments.studentId, student.id),
-            eq(studentEnrollments.academicYearId, ctx.activeAcademicYearId),
-          ),
-        )
-        .limit(1);
-
-      const att = await db
-        .select()
-        .from(studentAttendance)
-        .where(and(eq(studentAttendance.studentId, student.id), eq(studentAttendance.academicYearId, ctx.activeAcademicYearId), lte(studentAttendance.attendanceDate, todayPK())))
-        .orderBy(desc(studentAttendance.attendanceDate));
-
-      const invs = await db
-        .select()
-        .from(invoices)
-        .where(eq(invoices.studentId, student.id))
-        .orderBy(desc(invoices.billingMonth));
-
-      const reps = await db
-        .select({ report: reportCards, exam: examinations })
-        .from(reportCards)
-        .innerJoin(examinations, eq(reportCards.examinationId, examinations.id))
-        .where(eq(reportCards.studentId, student.id));
-
-      const tt = enr
-        ? await db.select().from(timetableEntries).where(and(eq(timetableEntries.sectionId, enr.sectionId), eq(timetableEntries.academicYearId, ctx.activeAcademicYearId)))
-        : [];
-      const hw = enr
-        ? await db.select().from(assignments).where(and(eq(assignments.sectionId, enr.sectionId), eq(assignments.academicYearId, ctx.activeAcademicYearId)))
-        : [];
-      const hwSubs = await db.select().from(assignmentSubmissions).where(eq(assignmentSubmissions.studentId, student.id));
-      const materials = enr ? await db.select().from(studyMaterials).where(eq(studyMaterials.classId, enr.classId)) : [];
-      const quizList = enr ? await db.select().from(quizzes).where(eq(quizzes.sectionId, enr.sectionId)) : [];
-      const attempts = await db.select().from(quizAttempts).where(eq(quizAttempts.studentId, student.id));
-      const books = await db
-        .select({ issue: bookIssues, book: libraryBooks })
-        .from(bookIssues)
-        .innerJoin(libraryBooks, eq(bookIssues.bookId, libraryBooks.id))
-        .where(eq(bookIssues.studentId, student.id));
+      const { payments: _payments, ...child } = record;
 
       const orgAnnouncements = await announcementsFor(ctx, 10);
 
@@ -672,19 +557,8 @@ operationsPortalsSettingsRouter.get(
         paymentGateways: resolveGatewayFlags(org?.settings?.paymentGateways),
         onlinePaymentsLive: onlinePaymentsLive(org),
         gradingScales: org?.gradingScales || [],
-        student,
-        enrollment: enr || null,
-        attendance: att,
-        invoices: invs.map(invoiceView(org)),
-        reportCards: reps,
-        timetable: tt,
-        assignments: hw,
-        submissions: hwSubs,
-        materials,
-        // The answer key stays on the server.
-        quizzes: quizList.map((q) => ({ ...q, questions: q.questions.map(({ correctOptionIndex: _, ...rest }) => rest) })),
-        quizAttempts: attempts,
-        libraryIssues: books,
+        ...child,
+        invoices: child.invoices.map(invoiceView(org)),
         announcements: orgAnnouncements,
       });
     } catch (err) {
@@ -949,7 +823,7 @@ operationsPortalsSettingsRouter.post(
             .where(and(eq(invoices.organizationId, ctx.organizationId), eq(invoices.campusId, ctx.activeCampusId)));
           const idSet = new Set(
             invs
-              .filter((i) => i.status === 'overdue' || i.status === 'unpaid' || i.status === 'partial')
+              .filter((i) => invoiceStatus(i) === 'overdue')
               .map((i) => i.studentId),
           );
           targetStudents = campusStudents.filter((s) => idSet.has(s.id));
@@ -993,20 +867,16 @@ operationsPortalsSettingsRouter.post(
         return;
       }
 
-      const targets = Array.from(recipientMap.values()).slice(0, 100);
-      const results = [];
-      for (const target of targets) {
-        const result = await dispatchSmsNotification({
-          organizationId: ctx.organizationId,
-          campusId: ctx.activeCampusId,
-          recipientPhone: target.phone,
-          recipientName: target.name,
-          eventCode: audience === 'fee_defaulters' ? 'FEE_REMINDER_SMS' : 'SMS_CAMPAIGN',
-          title: cleanTitle,
-          message: cleanMessage,
-        });
-        results.push(result);
-      }
+      const targets = Array.from(recipientMap.values());
+      const { sent, failed, skipped } = await dispatchSmsInBatches(targets.map((target) => ({
+        organizationId: ctx.organizationId,
+        campusId: ctx.activeCampusId,
+        recipientPhone: target.phone,
+        recipientName: target.name,
+        eventCode: audience === 'fee_defaulters' ? 'FEE_REMINDER_SMS' : 'SMS_CAMPAIGN',
+        title: cleanTitle,
+        message: cleanMessage,
+      })));
 
       await writeAuditLog({
         organizationId: ctx.organizationId,
@@ -1019,15 +889,17 @@ operationsPortalsSettingsRouter.post(
         newValues: {
           audience,
           recipientCount: targets.length,
-          deliveredCount: results.filter((r) => r.sent).length,
+          deliveredCount: sent,
+          skippedCount: skipped,
           providerMode: getSmsGatewayStatus().providerMode,
         },
       });
 
       res.status(201).json({
         ok: true,
-        sentCount: results.filter((r) => r.sent).length,
-        failedCount: results.filter((r) => !r.sent).length,
+        sentCount: sent,
+        failedCount: failed,
+        skippedCount: skipped,
         providerMode: getSmsGatewayStatus().providerMode,
       });
     } catch (err) {
