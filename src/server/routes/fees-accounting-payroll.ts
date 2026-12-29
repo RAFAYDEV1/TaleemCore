@@ -27,6 +27,7 @@ import {
 } from '../../db/schema.ts';
 import { type ErpRequest, type ErpUserContext, hasPermission, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
+import { provisionTeacherLogins } from '../familyLogins.ts';
 import { familyNotices, refuseOwnVoucher } from '../approvals.ts';
 import { checkIds, isoDate, Refused, sendError } from '../guard.ts';
 import { invoiceStatus, invoiceView, onlinePaymentsLive } from '../invoices.ts';
@@ -1902,9 +1903,24 @@ feesAccountingPayrollRouter.post('/staff', requirePermission('staff.manage'), as
       newValues: { employeeCode: created.employeeCode, designation: created.designation },
     });
 
-    res.status(201).json({ employee: created });
+    const logins = created.isTeacher ? await provisionTeacherLogins(ctx, [created]) : { failed: 0 };
+    res.status(201).json({ employee: created, ...logins });
   } catch (err) {
     sendError(res, err, 'Create employee error', 'Unable to add staff member.', 'This staff code is already in use. Try again.');
+  }
+});
+
+// Teachers added before sign-ins were automatic, or whose sign-in failed.
+feesAccountingPayrollRouter.post('/staff/provision-logins', requirePermission('staff.manage'), async (req: ErpRequest, res) => {
+  try {
+    const ctx = req.ctx!;
+    const missing = await db
+      .select()
+      .from(employees)
+      .where(and(eq(employees.organizationId, ctx.organizationId), eq(employees.campusId, ctx.activeCampusId), eq(employees.isTeacher, true), eq(employees.employmentStatus, 'active'), isNull(employees.profileId)));
+    res.json({ checked: missing.length, ...(await provisionTeacherLogins(ctx, missing)) });
+  } catch (err) {
+    sendError(res, err, 'Provision teacher logins error', 'Unable to create the missing logins.');
   }
 });
 

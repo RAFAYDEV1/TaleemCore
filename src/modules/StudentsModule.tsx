@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, PrintSheetModal } from '../components/UiPrimitives';
+import { BFORM_INPUT, capitalizeWords, cleanPhone, formatBForm, PHONE_INPUT } from '../lib/schoolForm';
 import { QrCodeGraphic } from '../components/QrCodeGraphic';
 import { formatDateShort, formatPKR, downloadCsv } from '../lib/formatters';
 import { exportStudentIdCardsPdf } from '../lib/idCardPdf';
@@ -864,8 +865,8 @@ const StudentsScreen: React.FC = () => {
         <Modal open={!!editForm} onClose={() => setEditForm(null)} title="Edit Student Details" wide>
           {editForm && (
             <form onSubmit={handleEditStudent} className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div><label className="block font-medium mb-1">First Name *</label><input required value={editForm.firstName} onChange={(e) => setEditForm({ ...editForm, firstName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
-              <div><label className="block font-medium mb-1">Last Name *</label><input required value={editForm.lastName} onChange={(e) => setEditForm({ ...editForm, lastName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div><label className="block font-medium mb-1">First Name *</label><input required value={editForm.firstName} onChange={(e) => setEditForm({ ...editForm, firstName: capitalizeWords(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div><label className="block font-medium mb-1">Last Name *</label><input required value={editForm.lastName} onChange={(e) => setEditForm({ ...editForm, lastName: capitalizeWords(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
               <div>
                 <label className="block font-medium mb-1">Gender</label>
                 <select value={editForm.gender} onChange={(e) => setEditForm({ ...editForm, gender: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
@@ -873,7 +874,7 @@ const StudentsScreen: React.FC = () => {
                 </select>
               </div>
               <div><label className="block font-medium mb-1">Date of Birth *</label><input type="date" required value={editForm.dateOfBirth} onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
-              <div><label className="block font-medium mb-1">NADRA B-Form</label><input placeholder="35202-xxxxxxx-x" value={editForm.bFormNumber} onChange={(e) => setEditForm({ ...editForm, bFormNumber: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div><label className="block font-medium mb-1">NADRA B-Form</label><input placeholder="35202-xxxxxxx-x" value={editForm.bFormNumber} onChange={(e) => setEditForm({ ...editForm, bFormNumber: formatBForm(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
               <div>
                 <label className="block font-medium mb-1">Blood Group</label>
                 <select value={editForm.bloodGroup} onChange={(e) => setEditForm({ ...editForm, bloodGroup: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
@@ -881,7 +882,7 @@ const StudentsScreen: React.FC = () => {
                   {BLOOD_GROUPS.map((g) => <option key={g} value={g}>{g}</option>)}
                 </select>
               </div>
-              <div><label className="block font-medium mb-1">Emergency Contact *</label><input required value={editForm.emergencyContact} onChange={(e) => setEditForm({ ...editForm, emergencyContact: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+              <div><label className="block font-medium mb-1">Emergency Contact *</label><input required value={editForm.emergencyContact} onChange={(e) => setEditForm({ ...editForm, emergencyContact: cleanPhone(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
               <div><label className="block font-medium mb-1">City *</label><input required value={editForm.city} onChange={(e) => setEditForm({ ...editForm, city: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
               <div className="sm:col-span-2"><label className="block font-medium mb-1">Address *</label><input required value={editForm.address} onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
               <fieldset className="sm:col-span-2">
@@ -1104,8 +1105,8 @@ const StudentsScreen: React.FC = () => {
 
       <Modal open={addOpen} onClose={() => setAddOpen(false)} title="Direct Student Admission" wide>
         <form onSubmit={handleAddStudent} className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-          <div><label className="block font-medium mb-1">First Name *</label><input required value={addForm.firstName} onChange={(e) => setAddForm({ ...addForm, firstName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
-          <div><label className="block font-medium mb-1">Last Name *</label><input required value={addForm.lastName} onChange={(e) => setAddForm({ ...addForm, lastName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+          <div><label className="block font-medium mb-1">First Name *</label><input required value={addForm.firstName} onChange={(e) => setAddForm({ ...addForm, firstName: capitalizeWords(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+          <div><label className="block font-medium mb-1">Last Name *</label><input required value={addForm.lastName} onChange={(e) => setAddForm({ ...addForm, lastName: capitalizeWords(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
           <div>
             <label className="block font-medium mb-1">Class &amp; Section *</label>
             <select required value={addForm.sectionId || campusSections[0]?.id || ''} onChange={(e) => setAddForm({ ...addForm, sectionId: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
@@ -1121,7 +1122,7 @@ const StudentsScreen: React.FC = () => {
             </select>
           </div>
           <div><label className="block font-medium mb-1">Date of Birth *</label><input type="date" required value={addForm.dateOfBirth} onChange={(e) => setAddForm({ ...addForm, dateOfBirth: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
-          <div><label className="block font-medium mb-1">NADRA B-Form</label><input placeholder="35202-xxxxxxx-x" value={addForm.bFormNumber} onChange={(e) => setAddForm({ ...addForm, bFormNumber: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+          <div><label className="block font-medium mb-1">NADRA B-Form</label><input {...BFORM_INPUT} value={addForm.bFormNumber} onChange={(e) => setAddForm({ ...addForm, bFormNumber: formatBForm(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
           <div>
             <label className="block font-medium mb-1">Blood Group</label>
             <select value={addForm.bloodGroup} onChange={(e) => setAddForm({ ...addForm, bloodGroup: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2">
@@ -1129,8 +1130,8 @@ const StudentsScreen: React.FC = () => {
               {BLOOD_GROUPS.map((g) => <option key={g} value={g}>{g}</option>)}
             </select>
           </div>
-          <div><label className="block font-medium mb-1">Guardian Name *</label><input required value={addForm.guardianName} onChange={(e) => setAddForm({ ...addForm, guardianName: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
-          <div><label className="block font-medium mb-1">Guardian Phone *</label><input required value={addForm.guardianPhone} onChange={(e) => setAddForm({ ...addForm, guardianPhone: e.target.value })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+          <div><label className="block font-medium mb-1">Guardian Name *</label><input required value={addForm.guardianName} onChange={(e) => setAddForm({ ...addForm, guardianName: capitalizeWords(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
+          <div><label className="block font-medium mb-1">Guardian Phone *</label><input required {...PHONE_INPUT} value={addForm.guardianPhone} onChange={(e) => setAddForm({ ...addForm, guardianPhone: cleanPhone(e.target.value) })} className="w-full border border-slate-200 rounded px-3 py-2" /></div>
           <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setAddOpen(false)} className="px-4 py-2 border border-slate-200 rounded">Cancel</button>
             <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-800 text-white font-semibold rounded disabled:opacity-60">Enroll Student</button>

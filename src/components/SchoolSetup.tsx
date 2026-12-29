@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { authFetch, logOut } from '../lib/firebase';
+import { capitalizeWords, cleanPhone, PHONE_PATTERN } from '../lib/schoolForm';
 
 /** Dialog for a verified user with no school yet, and for demo accounts that want their own. */
 export const SchoolSetup: React.FC<{ onCancel?: () => void }> = ({ onCancel }) => {
@@ -27,8 +28,9 @@ export const SchoolSetup: React.FC<{ onCancel?: () => void }> = ({ onCancel }) =
         value={form[key]}
         required={required}
         minLength={required ? 3 : undefined}
-        maxLength={120}
-        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+        maxLength={key === 'phone' ? undefined : 120}
+        {...(key === 'phone' && { type: 'tel', inputMode: 'tel' as const, pattern: PHONE_PATTERN, title: 'For example 03001234567 or +923001234567', placeholder: '03001234567' })}
+        onChange={(e) => setForm({ ...form, [key]: (key === 'phone' ? cleanPhone : capitalizeWords)(e.target.value) })}
         className="mt-1 w-full px-3 py-2 border border-slate-200 rounded-md"
       />
     </label>

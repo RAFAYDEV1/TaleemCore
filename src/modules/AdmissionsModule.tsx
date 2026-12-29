@@ -3,6 +3,7 @@ import { useFormState } from '../lib/useFormState';
 import { UserPlus, CheckCircle, ArrowRightCircle } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
 import { PageHeader, StatusLabel, Modal, KpiCard } from '../components/UiPrimitives';
+import { BFORM_INPUT, capitalizeWords, cleanPhone, formatBForm, PHONE_INPUT } from '../lib/schoolForm';
 import { formatDateShort, formatPKR } from '../lib/formatters';
 
 const AdmissionsScreen: React.FC = () => {
@@ -299,7 +300,7 @@ const AdmissionsScreen: React.FC = () => {
             <input
               required
               value={form.firstName}
-              onChange={(e) => setForm({ ...form, firstName: e.target.value })}
+              onChange={(e) => setForm({ ...form, firstName: capitalizeWords(e.target.value) })}
               className="w-full border border-slate-200 rounded px-3 py-2"
             />
           </div>
@@ -308,7 +309,7 @@ const AdmissionsScreen: React.FC = () => {
             <input
               required
               value={form.lastName}
-              onChange={(e) => setForm({ ...form, lastName: e.target.value })}
+              onChange={(e) => setForm({ ...form, lastName: capitalizeWords(e.target.value) })}
               className="w-full border border-slate-200 rounded px-3 py-2"
             />
           </div>
@@ -337,7 +338,7 @@ const AdmissionsScreen: React.FC = () => {
             <input
               required
               value={form.fatherName}
-              onChange={(e) => setForm({ ...form, fatherName: e.target.value })}
+              onChange={(e) => setForm({ ...form, fatherName: capitalizeWords(e.target.value) })}
               className="w-full border border-slate-200 rounded px-3 py-2"
             />
           </div>
@@ -345,18 +346,16 @@ const AdmissionsScreen: React.FC = () => {
             <label className="block font-medium text-slate-700 mb-1">Guardian Mobile *</label>
             <input
               required
-              placeholder="0300-1234567"
-              value={form.guardianPhone}
-              onChange={(e) => setForm({ ...form, guardianPhone: e.target.value })}
+              {...PHONE_INPUT} value={form.guardianPhone}
+              onChange={(e) => setForm({ ...form, guardianPhone: cleanPhone(e.target.value) })}
               className="w-full border border-slate-200 rounded px-3 py-2"
             />
           </div>
           <div>
             <label className="block font-medium text-slate-700 mb-1">Student B-Form</label>
             <input
-              placeholder="35202-xxxxxxx-x"
-              value={form.bFormNumber}
-              onChange={(e) => setForm({ ...form, bFormNumber: e.target.value })}
+              {...BFORM_INPUT} value={form.bFormNumber}
+              onChange={(e) => setForm({ ...form, bFormNumber: formatBForm(e.target.value) })}
               className="w-full border border-slate-200 rounded px-3 py-2"
             />
           </div>

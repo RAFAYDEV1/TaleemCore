@@ -28,9 +28,23 @@ import { checkIds, isoDate, Refused, sendError } from '../guard.ts';
 import { campusSection, nextRollNumber, type Tx } from '../scope.ts';
 import { provisionFamilyLogins, type FamilyRow } from '../familyLogins.ts';
 import { todayPK } from '../../lib/today.ts';
+import { capitalizeWords, formatBForm, isPhone } from '../../lib/schoolForm.ts';
 
 export const admissionsStudentsRouter = Router();
 checkIds(admissionsStudentsRouter, 'id');
+
+const nameOf = (value: unknown) => capitalizeWords(String(value).trim());
+const phoneOf = (value: unknown, who = ''): string => {
+  const phone = String(value).replace(/[\s-]/g, '');
+  if (!isPhone(phone)) throw new Refused(400, `${who}Enter a phone number like 03001234567 or +923001234567.`);
+  return phone;
+};
+const bFormOf = (value: unknown, who = ''): string | null => {
+  if (!value) return null;
+  const digits = String(value).replace(/[\s-]/g, '');
+  if (!/^\d{13}$/.test(digits)) throw new Refused(400, `${who}B-Form must be 13 digits.`);
+  return formatBForm(digits);
+};
 
 const birthDate = (value: unknown, who = ''): string => {
   const date = isoDate(value);
@@ -163,17 +177,17 @@ admissionsStudentsRouter.post(
             academicYearId: ctx.activeAcademicYearId,
             stage: b.stage === 'inquiry' ? 'inquiry' : 'application',
             applicationNo: appNo,
-            firstName: String(b.firstName).trim(),
-            lastName: String(b.lastName).trim(),
+            firstName: nameOf(b.firstName),
+            lastName: nameOf(b.lastName),
             gender,
             dateOfBirth,
-            bFormNumber: b.bFormNumber ? String(b.bFormNumber) : null,
+            bFormNumber: bFormOf(b.bFormNumber),
             previousSchool: b.previousSchool ? String(b.previousSchool) : null,
             targetClassId: String(b.targetClassId),
-            fatherName: String(b.fatherName).trim(),
+            fatherName: nameOf(b.fatherName),
             motherName: b.motherName ? String(b.motherName) : null,
-            guardianName: String(b.guardianName || b.fatherName).trim(),
-            guardianPhone: String(b.guardianPhone).trim(),
+            guardianName: nameOf(b.guardianName || b.fatherName),
+            guardianPhone: phoneOf(b.guardianPhone),
             guardianEmail: b.guardianEmail ? String(b.guardianEmail) : null,
             guardianCnic: b.guardianCnic ? String(b.guardianCnic) : null,
             address: String(b.address || 'Lahore'),
@@ -594,22 +608,22 @@ admissionsStudentsRouter.post(
       const address = String(b.address || 'Lahore');
       const student = {
         admissionNumber: b.admissionNumber ? String(b.admissionNumber).trim() : undefined,
-        firstName: String(b.firstName).trim(),
-        lastName: String(b.lastName).trim(),
+        firstName: nameOf(b.firstName),
+        lastName: nameOf(b.lastName),
         gender: genderOf(b.gender),
         dateOfBirth: birthDate(b.dateOfBirth),
-        bFormNumber: b.bFormNumber || null,
+        bFormNumber: bFormOf(b.bFormNumber),
         bloodGroup: b.bloodGroup || null,
         address,
         city: String(b.city || 'Lahore'),
-        emergencyContact: String(b.guardianPhone).trim(),
+        emergencyContact: phoneOf(b.guardianPhone),
         concessionIds: Array.isArray(b.concessionIds) ? b.concessionIds.map(String) : [],
       };
       const guardian = {
-        fullName: String(b.guardianName).trim(),
-        fatherName: String(b.guardianName).trim(),
+        fullName: nameOf(b.guardianName),
+        fatherName: nameOf(b.guardianName),
         cnic: b.guardianCnic || null,
-        primaryPhone: String(b.guardianPhone).trim(),
+        primaryPhone: phoneOf(b.guardianPhone),
         email: b.guardianEmail || null,
         occupation: b.guardianOccupation || null,
         address,
@@ -694,18 +708,20 @@ admissionsStudentsRouter.patch(
       for (const field of ['firstName', 'lastName', 'emergencyContact']) {
         if (b[field] !== undefined && !String(b[field] ?? '').trim()) throw new Refused(400, 'Name and emergency contact cannot be empty.');
       }
+      // Only changed values are checked, so a record saved before these rules can still be edited.
+      const changed = <T>(value: unknown, old: T, check: (v: unknown) => T): T => (value === undefined || value === old ? old : check(value));
       const [updated] = await db
         .update(students)
         .set({
-          firstName: b.firstName ?? existing.firstName,
-          lastName: b.lastName ?? existing.lastName,
+          firstName: changed(b.firstName, existing.firstName, nameOf),
+          lastName: changed(b.lastName, existing.lastName, nameOf),
           gender: b.gender === undefined ? existing.gender : genderOf(b.gender),
           dateOfBirth: b.dateOfBirth === undefined ? existing.dateOfBirth : birthDate(b.dateOfBirth),
-          bFormNumber: b.bFormNumber ?? existing.bFormNumber,
+          bFormNumber: changed(b.bFormNumber || (b.bFormNumber === '' ? '' : undefined), existing.bFormNumber, bFormOf),
           bloodGroup: b.bloodGroup ?? existing.bloodGroup,
           address: b.address ?? existing.address,
           city: b.city ?? existing.city,
-          emergencyContact: b.emergencyContact ?? existing.emergencyContact,
+          emergencyContact: changed(b.emergencyContact, existing.emergencyContact, phoneOf),
           concessionIds: Array.isArray(b.concessionIds) ? b.concessionIds : existing.concessionIds,
           updatedAt: new Date(),
         })
@@ -960,19 +976,19 @@ admissionsStudentsRouter.post(
           if (!value) throw new Refused(400, `${who}${label} is missing.`);
           return value;
         };
-        const phone = field('guardianPhone', 'guardian phone');
+        const phone = phoneOf(field('guardianPhone', 'guardian phone'), who);
         return {
           student: {
-            firstName: field('firstName', 'first name'),
-            lastName: field('lastName', 'last name'),
+            firstName: nameOf(field('firstName', 'first name')),
+            lastName: nameOf(field('lastName', 'last name')),
             gender: genderOf(r.gender, who),
             dateOfBirth: birthDate(r.dateOfBirth, who),
-            bFormNumber: r.bFormNumber ? String(r.bFormNumber) : null,
+            bFormNumber: bFormOf(r.bFormNumber, who),
             address: String(r.address || 'Lahore'),
             city: String(r.city || 'Lahore'),
             emergencyContact: phone,
           },
-          guardian: { fullName: field('guardianName', 'guardian name'), primaryPhone: phone },
+          guardian: { fullName: nameOf(field('guardianName', 'guardian name')), primaryPhone: phone },
         };
       });
       // A row may name its own class and section; the rest go to the section chosen in the form.
