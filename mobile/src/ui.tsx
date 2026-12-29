@@ -1,3 +1,4 @@
+import { isRtl, tr } from './i18n';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useNetInfo } from '@react-native-community/netinfo';
 import { Ionicons } from '@expo/vector-icons';
@@ -75,7 +76,7 @@ export type Query = { isError: boolean; isRefetching: boolean; dataUpdatedAt: nu
 
 function OfflineBanner() {
   if (useNetInfo().isConnected !== false) return null;
-  return <Notice tone="warn" icon="cloud-offline-outline" text="You're offline. Showing what was saved on this phone." />;
+  return <Notice tone="warn" icon="cloud-offline-outline" text={tr('No internet. Showing what was saved on this phone.')} />;
 }
 
 /** The scrolling body of a page: pull to refresh, offline and error states, and when it was last updated. */
@@ -90,15 +91,15 @@ export function Page({ query, onScroll, children }: { query?: Query; onScroll?: 
         refreshControl={query ? <RefreshControl refreshing={query.isRefetching} onRefresh={() => query.refetch()} colors={[colors.primary]} /> : undefined}
       >
         <OfflineBanner />
-        {query?.isError && query.data ? <Notice tone="danger" text="Couldn't refresh. Pull down to try again." /> : null}
+        {query?.isError && query.data ? <Notice tone="danger" text={tr('Could not refresh. Pull down to try again.')} /> : null}
         {query?.isError && !query.data ? (
-          <Empty icon="cloud-offline-outline" title="Couldn't load this" text={query.error?.message ?? 'Check your connection.'} action={{ title: 'Try again', onPress: query.refetch }} />
+          <Empty icon="cloud-offline-outline" title={tr('Could not load this')} text={query.error?.message ?? tr('Check your internet.')} action={{ title: tr('Try again'), onPress: query.refetch }} />
         ) : null}
         {/* Always rendered: the child switcher is how you get out of a failed load. */}
         {children}
         {query?.data && query.dataUpdatedAt ? (
           <Text style={[styles.muted, { textAlign: 'center', fontSize: 12 }]}>
-            Updated {formatDate(toIsoDate(new Date(query.dataUpdatedAt)))}, {formatTime(query.dataUpdatedAt)}
+            {tr('Updated {when}', { when: `${formatDate(toIsoDate(new Date(query.dataUpdatedAt)))}, ${formatTime(query.dataUpdatedAt)}` })}
           </Text>
         ) : null}
       </Animated.ScrollView>
@@ -117,7 +118,7 @@ export function Screen({ title, subtitle, query, person, image, children }: { ti
           <Text style={{ fontSize: 26, fontWeight: '700' }} accessibilityRole="header" maxFontSizeMultiplier={1.4}>{title}</Text>
         </View>
         {person ? (
-          <Pressable onPress={() => router.push('/profile')} accessibilityRole="button" accessibilityLabel="Profile and settings" hitSlop={6}>
+          <Pressable onPress={() => router.push('/profile')} accessibilityRole="button" accessibilityLabel={tr('Profile and settings')} hitSlop={6}>
             <Avatar name={person} size={48} image={image} />
           </Pressable>
         ) : null}
@@ -186,10 +187,10 @@ export function DayStrip({ day, onChange }: { day: number; onChange: (day: numbe
             onPress={() => onChange(d.day)}
             accessibilityRole="tab"
             accessibilityState={{ selected: on }}
-            accessibilityLabel={`${d.label} ${d.date}`}
+            accessibilityLabel={`${tr(d.label)} ${d.date}`}
             style={{ flex: 1, minHeight: 64, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center', backgroundColor: on ? colors.primary : colors.card }}
           >
-            <Text style={{ fontSize: 12, color: on ? '#ffffff' : colors.muted }} maxFontSizeMultiplier={1.2}>{d.label}</Text>
+            <Text style={{ fontSize: 12, color: on ? '#ffffff' : colors.muted }} maxFontSizeMultiplier={1.2}>{tr(d.label)}</Text>
             <Text style={{ fontSize: 16, fontWeight: '700', color: on ? '#ffffff' : colors.text }} maxFontSizeMultiplier={1.2}>{d.date}</Text>
           </Pressable>
         );
@@ -200,7 +201,7 @@ export function DayStrip({ day, onChange }: { day: number; onChange: (day: numbe
 
 /** A day's periods down a dashed line. The server sends period codes, not clock times. */
 export function Timeline({ periods, detail }: { periods: any[]; detail: (t: any) => string | undefined }) {
-  if (!periods.length) return <Text style={styles.muted}>No classes on this day.</Text>;
+  if (!periods.length) return <Text style={styles.muted}>{tr('No classes on this day.')}</Text>;
   return (
     <View>
       {periods.map((t) => (
@@ -242,7 +243,7 @@ export const Line = ({ left, right, tone }: { left: string; right?: string | num
 
 export const Badge = ({ status, tone = statusTone(status) }: { status: string; tone?: AnyTone }) => (
   <View style={{ backgroundColor: tones[tone].bg, borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 4 }}>
-    <Text style={{ color: tones[tone].fg, fontSize: 12, fontWeight: '600', textTransform: 'capitalize' }}>{status}</Text>
+    <Text style={{ color: tones[tone].fg, fontSize: 12, fontWeight: '600', textTransform: 'capitalize' }}>{tr(status.toLowerCase().replace(/_/g, ' '))}</Text>
   </View>
 );
 
@@ -276,7 +277,7 @@ export const Row = ({ icon, tone, title, detail, right, onPress }: { icon: IconN
       {detail ? <Text style={styles.muted}>{detail}</Text> : null}
     </View>
     {right}
-    <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+    <Ionicons name={isRtl() ? 'chevron-back' : 'chevron-forward'} size={18} color={colors.muted} />
   </Pressable>
 );
 
@@ -302,7 +303,7 @@ export function Ring({ percent, tone = 'ok', size = 96 }: { percent: number | nu
   const length = 2 * Math.PI * r;
   const filled = Math.min(100, Math.max(0, Number(percent) || 0));
   return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} accessible accessibilityLabel={percent == null ? 'No data yet' : `${filled} percent`}>
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }} accessible accessibilityLabel={percent == null ? tr('No data yet') : tr('{n} percent', { n: filled })}>
       <Svg width={size} height={size} style={{ position: 'absolute', transform: [{ rotate: '-90deg' }] }}>
         <Circle cx={size / 2} cy={size / 2} r={r} stroke={colors.border} strokeWidth={stroke} fill="none" />
         <Circle cx={size / 2} cy={size / 2} r={r} stroke={tones[tone].fg} strokeWidth={stroke} fill="none" strokeLinecap="round" strokeDasharray={`${length} ${length}`} strokeDashoffset={length * (1 - filled / 100)} />
@@ -364,7 +365,7 @@ export function Field({ label, error, secureTextEntry, inputRef, ...props }: Tex
           {...props}
         />
         {secureTextEntry ? (
-          <Pressable onPress={() => setShow(!show)} accessibilityRole="button" accessibilityLabel={show ? 'Hide password' : 'Show password'} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+          <Pressable onPress={() => setShow(!show)} accessibilityRole="button" accessibilityLabel={show ? tr('Hide password') : tr('Show password')} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
             <Ionicons name={show ? 'eye-off-outline' : 'eye-outline'} size={20} color={colors.muted} />
           </Pressable>
         ) : null}
@@ -387,7 +388,7 @@ export function DateField({ label, value, onChange, error }: { label: string; va
         <Pressable
           onPress={() => DateTimePickerAndroid.open({ value: date, mode: 'date', onChange: (e, d) => e.type === 'set' && pick(e, d) })}
           accessibilityRole="button"
-          accessibilityLabel={`${label}: ${formatDate(value)}. Change date`}
+          accessibilityLabel={tr('{label}: {date}. Change date', { label, date: formatDate(value) })}
           style={[styles.box, { minHeight: 48, paddingHorizontal: space.md, gap: space.sm }, !!error && { borderColor: colors.danger }]}
         >
           <Ionicons name="calendar-outline" size={18} color={colors.primary} />
@@ -420,14 +421,14 @@ function ConfirmHost() {
   return (
     <Modal visible={!!question} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={close}>
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: space.xl }}>
-        <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: '#0b0f1499' }]} onPress={close} accessibilityRole="button" accessibilityLabel="Cancel" />
+        <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: '#0b0f1499' }]} onPress={close} accessibilityRole="button" accessibilityLabel={tr('Cancel')} />
         {question ? (
           <View style={[styles.card, { alignSelf: 'stretch', maxWidth: 420, padding: space.xl, alignItems: 'center' }]} accessibilityViewIsModal>
             <IconBubble icon={question.icon ?? (question.destructive ? 'alert-circle-outline' : 'help-outline')} tone={question.destructive ? 'danger' : 'primary'} size={64} />
             <Text style={[styles.title, { textAlign: 'center' }]} accessibilityRole="header">{question.title}</Text>
             <Text style={[styles.muted, { textAlign: 'center' }]}>{question.text}</Text>
             <View style={{ flexDirection: 'row', gap: space.sm, alignSelf: 'stretch', marginTop: space.sm }}>
-              <View style={{ flex: 1 }}><Button kind="soft" title="Cancel" onPress={close} /></View>
+              <View style={{ flex: 1 }}><Button kind="soft" title={tr('Cancel')} onPress={close} /></View>
               <View style={{ flex: 1 }}>
                 <Button kind={question.destructive ? 'danger' : 'primary'} title={question.action} onPress={() => { close(); question.onPress(); }} />
               </View>
@@ -442,7 +443,7 @@ function ConfirmHost() {
 export const Notice = ({ text, tone = 'primary', icon }: { text: string; tone?: AnyTone; icon?: IconName }) => (
   <View style={{ flexDirection: 'row', gap: space.sm, alignItems: 'center', backgroundColor: tones[tone].bg, borderRadius: radius.sm, padding: space.md }} accessibilityLiveRegion="polite">
     {icon ? <Ionicons name={icon} size={18} color={tones[tone].fg} /> : null}
-    <Text style={[styles.text, { color: tones[tone].fg, flex: 1 }]}>{text}</Text>
+    <Text style={[styles.text, { color: tones[tone].fg, flex: 1 }]}>{tr(text)}</Text>
   </View>
 );
 
@@ -450,7 +451,7 @@ export const Empty = ({ text, title, icon = 'file-tray-outline', action }: { tex
   <View style={[styles.card, { alignItems: 'center', paddingVertical: space.xl * 1.5 }]}>
     <IconBubble icon={icon} size={64} />
     {title ? <Text style={styles.heading}>{title}</Text> : null}
-    <Text style={[styles.muted, { textAlign: 'center' }]}>{text}</Text>
+    <Text style={[styles.muted, { textAlign: 'center' }]}>{tr(text)}</Text>
     {action ? <Button kind="soft" icon="refresh" title={action.title} onPress={action.onPress} /> : null}
   </View>
 );
@@ -472,7 +473,7 @@ function Pulse({ children }: { children: ReactNode }) {
     pulse.start();
     return () => pulse.stop();
   }, [opacity]);
-  return <Animated.View style={{ opacity, gap: space.md }} accessible accessibilityLabel="Loading">{children}</Animated.View>;
+  return <Animated.View style={{ opacity, gap: space.md }} accessible accessibilityLabel={tr('Loading')}>{children}</Animated.View>;
 }
 
 /** The shape of a list: a round picture and two lines of text. */
@@ -533,9 +534,9 @@ export const Message = ({ title, text, children }: { title: string; text: string
     <StatusBar style="dark" />
     <IconBubble icon="information-circle-outline" size={64} />
     <Text style={[styles.title, { textAlign: 'center' }]}>{title}</Text>
-    <Text style={[styles.muted, { textAlign: 'center' }]}>{text}</Text>
+    <Text style={[styles.muted, { textAlign: 'center' }]}>{tr(text)}</Text>
     {children}
   </View>
 );
 
-export const pkr = (value: unknown) => `PKR ${Number(value || 0).toLocaleString()}`;
+export const pkr = (value: unknown) => tr('PKR {n}', { n: Number(value || 0).toLocaleString() });

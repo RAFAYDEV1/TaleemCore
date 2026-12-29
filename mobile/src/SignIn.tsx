@@ -1,3 +1,5 @@
+import { isRtl, tr } from './i18n';
+import { LanguageSwitch } from './language';
 import { Ionicons } from '@expo/vector-icons';
 import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
 import { StatusBar } from 'expo-status-bar';
@@ -25,7 +27,7 @@ export default function SignIn() {
   const [touched, setTouched] = useState(false);
   const passwordRef = useRef<InputRef>(null);
   const [started, setStarted] = useState(false);
-  const emailError = touched && email && !isEmail(email) ? 'Enter a full email address.' : undefined;
+  const emailError = touched && email && !isEmail(email) ? tr('Enter a full email address.') : undefined;
   const canSignIn = !busy && isEmail(email) && !!password;
 
   async function run(action: () => Promise<unknown>, done?: string) {
@@ -35,7 +37,7 @@ export default function SignIn() {
       await action();
       if (done) setNotice({ tone: 'ok', text: done });
     } catch (err: any) {
-      setNotice({ tone: 'danger', text: SIGN_IN_ERRORS[err.code] ?? 'Could not sign in. Check your connection and try again.' });
+      setNotice({ tone: 'danger', text: tr(SIGN_IN_ERRORS[err.code] ?? 'Could not sign in. Check your internet and try again.') });
     } finally {
       setBusy(false);
     }
@@ -53,19 +55,19 @@ export default function SignIn() {
             <Ionicons name="school" size={42} color="#ffffff" />
           </View>
           <Text style={{ fontSize: 30, fontWeight: '700' }} accessibilityRole="header">TaleemCore</Text>
-          <Text style={styles.muted}>Your school, in your pocket</Text>
+          <Text style={styles.muted}>{tr('Your school, on your phone')}</Text>
         </View>
         <Card>
-          <Text style={styles.title}>Sign in</Text>
-          <Field label="Email" value={email} onChangeText={setEmail} onBlur={() => setTouched(true)} error={emailError} autoCapitalize="none" keyboardType="email-address" autoComplete="email" placeholder="name@school.edu.pk" onSubmitEditing={() => passwordRef.current?.focus()} />
-          <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="password" inputRef={passwordRef} returnKeyType="go" onSubmitEditing={signIn} />
+          <Text style={styles.title}>{tr('Sign in')}</Text>
+          <Field label={tr('Email')} value={email} onChangeText={setEmail} onBlur={() => setTouched(true)} error={emailError} autoCapitalize="none" keyboardType="email-address" autoComplete="email" placeholder="name@school.edu.pk" onSubmitEditing={() => passwordRef.current?.focus()} />
+          <Field label={tr('Password')} value={password} onChangeText={setPassword} secureTextEntry autoComplete="password" inputRef={passwordRef} returnKeyType="go" onSubmitEditing={signIn} />
           {notice ? <Notice tone={notice.tone} text={notice.text} /> : null}
-          <Button title={busy ? 'Please wait…' : 'Sign in'} disabled={!canSignIn} onPress={signIn} />
+          <Button title={busy ? tr('Please wait…') : tr('Sign in')} disabled={!canSignIn} onPress={signIn} />
           <Button
-            title="Forgot or set password"
+            title={tr('Forgot password or set a new one')}
             kind="plain"
             disabled={busy || !isEmail(email)}
-            onPress={() => run(() => sendPasswordResetEmail(auth, email.trim()), 'If that account exists, a reset link is on its way.')}
+            onPress={() => run(() => sendPasswordResetEmail(auth, email.trim()), tr('If this account exists, a password link has been sent.'))}
           />
         </Card>
       </ScrollView>
@@ -96,10 +98,11 @@ function Welcome({ onContinue }: { onContinue: () => void }) {
       </View>
       <View style={{ backgroundColor: colors.card, borderTopLeftRadius: 32, borderTopRightRadius: 32, padding: 24, paddingBottom: Math.max(bottom, 24), gap: 16 }}>
         <Text style={{ fontSize: 30, lineHeight: 38, textAlign: 'center' }} accessibilityRole="header">
-          Every school day,{'\n'}<Text style={{ fontSize: 30, fontWeight: '700' }}>in one place</Text>
+          {tr('Every school day,')}{'\n'}<Text style={{ fontSize: 30, fontWeight: '700' }}>{tr('in one place')}</Text>
         </Text>
-        <Text style={[styles.muted, { textAlign: 'center' }]}>Attendance, homework, results, fees and notices for your school.</Text>
-        <Button title="Continue" icon="arrow-forward" onPress={onContinue} />
+        <Text style={[styles.muted, { textAlign: 'center' }]}>{tr('Attendance, homework, results, fees and notices from your school.')}</Text>
+        <LanguageSwitch />
+        <Button title={tr('Continue')} icon={isRtl() ? 'arrow-back' : 'arrow-forward'} onPress={onContinue} />
       </View>
     </View>
   );

@@ -1,3 +1,4 @@
+import { tr } from '../../src/i18n';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { View } from 'react-native';
@@ -20,20 +21,20 @@ export default function Inbox() {
   const items: any[] = query.data?.notifications ?? [];
 
   return (
-    <Screen {...header} query={query} title="Notices" subtitle={query.data ? (query.data.unreadCount ? `${query.data.unreadCount} unread` : 'All caught up') : undefined}>
+    <Screen {...header} query={query} title={tr('Notices')} subtitle={query.data ? (query.data.unreadCount ? tr('{n} unread', { n: query.data.unreadCount }) : tr('All read')) : undefined}>
       <Card>
         <View style={styles.wrap}>
           {CATEGORIES.map(([id, label]) => (
-            <Button key={id} kind="chip" title={label} selected={category === id} onPress={() => setCategory(id)} />
+            <Button key={id} kind="chip" title={tr(label)} selected={category === id} onPress={() => setCategory(id)} />
           ))}
         </View>
       </Card>
       {query.data?.unreadCount ? (
-        <Button title="Mark all read" kind="soft" icon="checkmark-done-outline" disabled={busy} onPress={async () => (await submit('/mobile/notifications/mark-all-read', {})) && toast('All marked as read')} />
+        <Button title={tr('Mark all read')} kind="soft" icon="checkmark-done-outline" disabled={busy} onPress={async () => (await submit('/mobile/notifications/mark-all-read', {})) && toast(tr('All marked as read'))} />
       ) : null}
       {error ? <Notice tone="danger" text={error} /> : null}
       {query.isLoading ? <Loading /> : null}
-      {query.data && !items.length ? <Empty icon="notifications-off-outline" title="No notices" text="New messages from your school will appear here." /> : null}
+      {query.data && !items.length ? <Empty icon="notifications-off-outline" title={tr('No notices')} text={tr('New messages from your school will show here.')} /> : null}
       {items.length ? (
         <Card>
           {items.map((n) => (
@@ -43,7 +44,7 @@ export default function Inbox() {
               tone={n.isRead ? 'neutral' : 'primary'}
               title={n.title}
               detail={`${formatDate(n.createdAt)} · ${n.message}`}
-              right={n.isRead ? null : <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.primary }} accessibilityLabel="Unread" />}
+              right={n.isRead ? null : <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.primary }} accessibilityLabel={tr('Unread')} />}
               onPress={() => router.push(`/notice/${n.id}`)}
             />
           ))}

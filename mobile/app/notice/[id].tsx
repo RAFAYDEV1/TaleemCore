@@ -1,3 +1,4 @@
+import { tr } from '../../src/i18n';
 import { useLocalSearchParams } from 'expo-router';
 import { useEffect } from 'react';
 import { formatDate } from '../../src/format';
@@ -29,7 +30,7 @@ export default function NoticeDetail() {
       ) : query.isLoading ? (
         <Loading rows={0} />
       ) : (
-        <Empty text="This notice is no longer available." />
+        <Empty text={tr('This notice is not available now.')} />
       )}
     </Page>
   );

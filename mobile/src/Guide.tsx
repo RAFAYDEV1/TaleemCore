@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
@@ -63,31 +64,31 @@ function Steps({ tabs, onClose }: { tabs: string[]; onClose: () => void }) {
         {step ? (
           <>
             <View style={styles.row}>
-              <Text style={[styles.heading, { flex: 1 }]} accessibilityRole="header">{step.title}</Text>
-              <Text style={styles.muted}>Step {index + 1} of {steps.length}</Text>
+              <Text style={[styles.heading, { flex: 1 }]} accessibilityRole="header">{tr(step.title)}</Text>
+              <Text style={styles.muted}>{tr('Step {n} of {total}', { n: index + 1, total: steps.length })}</Text>
             </View>
             <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ gap: space.sm }}>
-              <Text style={styles.text}>{step.text}</Text>
+              <Text style={styles.text}>{tr(step.text)}</Text>
               {step.todo.map((line, i) => (
-                <Text key={line} style={styles.muted}>{i + 1}. {line}</Text>
+                <Text key={line} style={styles.muted}>{i + 1}. {tr(line)}</Text>
               ))}
             </ScrollView>
             <View style={styles.wrap}>
-              {index ? <Button title="Back" kind="soft" onPress={() => setIndex(index - 1)} /> : null}
-              <Button title="Skip this step" kind="soft" grow onPress={() => move(true)} />
-              <Button title={index + 1 === steps.length ? 'Finish' : 'Next'} grow onPress={() => move(false)} />
+              {index ? <Button title={tr('Back')} kind="soft" onPress={() => setIndex(index - 1)} /> : null}
+              <Button title={tr('Skip this step')} kind="soft" grow onPress={() => move(true)} />
+              <Button title={index + 1 === steps.length ? tr('Finish') : tr('Next')} grow onPress={() => move(false)} />
             </View>
-            <Button title="Skip all" kind="plain" onPress={onClose} />
+            <Button title={tr('Skip all')} kind="plain" onPress={onClose} />
           </>
         ) : (
           <>
-            <Text style={styles.heading} accessibilityRole="header">Steps you skipped</Text>
+            <Text style={styles.heading} accessibilityRole="header">{tr('Steps you skipped')}</Text>
             <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ gap: space.sm }}>
               {skipped.map((i) => (
-                <Button key={i} title={steps[i].title} kind="soft" onPress={() => setIndex(i)} />
+                <Button key={i} title={tr(steps[i].title)} kind="soft" onPress={() => setIndex(i)} />
               ))}
             </ScrollView>
-            <Button title="Done" onPress={onClose} />
+            <Button title={tr('Done')} onPress={onClose} />
           </>
         )}
       </View>
