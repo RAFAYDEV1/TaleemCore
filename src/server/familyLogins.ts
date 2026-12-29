@@ -1,7 +1,7 @@
-// A new student gets a student sign-in and their guardian a parent sign-in, both on a temporary password.
+// New students, their guardians and new teachers get a sign-in on a temporary password.
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { guardians, organizations, profiles, roles, students, userRoles } from '../db/schema.ts';
+import { employees, guardians, organizations, profiles, roles, students, userRoles } from '../db/schema.ts';
 import { createLogin, temporaryPassword } from './tempPassword.ts';
 
 export type FamilyRow = { studentId: string; firstName: string; lastName: string; rollNumber: string; guardianId: string; guardianName: string; guardianPhone: string; hasStudentLogin?: boolean; hasParentLogin?: boolean };
@@ -36,11 +36,33 @@ async function account(ctx: Scope, role: { id: string; code: string }, fullName:
   return null;
 }
 
+/** The school's sign-in domain and its roles by code. */
+async function schoolAccounts(ctx: Scope) {
+  const [org] = await db.select({ name: organizations.name }).from(organizations).where(eq(organizations.id, ctx.organizationId));
+  const rows = await db.select({ id: roles.id, code: roles.code }).from(roles).where(eq(roles.organizationId, ctx.organizationId));
+  return { domain: `${slug(org.name) || 'school'}.com`, rolesByCode: Object.fromEntries(rows.map((r) => [r.code, r])) };
+}
+
+/** Best effort, like the family logins: a teacher left without one can be retried or added under Users. */
+export async function provisionTeacherLogins(ctx: Scope, teachers: { id: string; firstName: string; lastName: string; employeeCode: string }[]): Promise<{ failed: number }> {
+  const { domain, rolesByCode } = await schoolAccounts(ctx);
+  let failed = 0;
+  for (const t of teachers) {
+    try {
+      const profileId = await account(ctx, rolesByCode.teacher, `${t.firstName} ${t.lastName}`, `${slug(t.firstName + t.lastName)}-${slug(t.employeeCode)}`, domain);
+      if (profileId) await db.update(employees).set({ profileId }).where(eq(employees.id, t.id));
+      else failed++;
+    } catch (err) {
+      console.error('Teacher login error:', err);
+      failed++;
+    }
+  }
+  return { failed };
+}
+
 /** Best effort: a failure leaves the student without a login, which the admin can still add by hand under Users. */
 export async function provisionFamilyLogins(ctx: Scope, family: FamilyRow[]): Promise<{ failed: number }> {
-  const [org] = await db.select({ name: organizations.name }).from(organizations).where(eq(organizations.id, ctx.organizationId));
-  const domain = `${slug(org.name) || 'school'}.com`;
-  const rolesByCode = Object.fromEntries((await db.select({ id: roles.id, code: roles.code }).from(roles).where(eq(roles.organizationId, ctx.organizationId))).map((r) => [r.code, r]));
+  const { domain, rolesByCode } = await schoolAccounts(ctx);
   let failed = 0;
   // shortcut: sequential, ~2 sign-in calls per student; a 500-row import takes minutes. Batch if that hurts.
   for (const f of family) {

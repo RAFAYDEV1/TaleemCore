@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { eq, and, desc, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { profiles, roles, userRoles, campuses, organizations, students, guardians, studentGuardians, employees, studentEnrollments, deviceTokens, notificationReads } from '../../db/schema.ts';
-import { type ErpRequest, SYSTEM_ROLES, clearContextCache, requirePermission } from '../rbac.ts';
+import { type ErpRequest, SYSTEM_ROLES, clearContextCache, removeProfile, requirePermission } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { createLogin, deleteUnusedLogin, temporaryPassword } from '../tempPassword.ts';
 import { checkIds, UUID } from '../guard.ts';
@@ -460,12 +460,7 @@ usersAccessRouter.delete('/settings/users/:id', requirePermission('settings.mana
       return;
     }
 
-    await db.transaction(async (tx) => {
-      // These two have no foreign key; roles and record links are cleared by the database.
-      await tx.delete(deviceTokens).where(eq(deviceTokens.profileId, id));
-      await tx.delete(notificationReads).where(eq(notificationReads.profileId, id));
-      await tx.delete(profiles).where(eq(profiles.id, id));
-    });
+    await removeProfile(id);
 
     // A sign-in we made and nobody used would otherwise block adding this email again with a new temporary password.
     if (target.firebaseUid && target.mustChangePassword && !target.lastLoginAt) {

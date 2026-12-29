@@ -35,6 +35,7 @@ import {
   Receipt,
 } from 'lucide-react';
 import { useErp, type ModuleId } from '../context/ErpContext';
+import { ModuleTour } from './ModuleTour';
 import { signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword, logOut, enterDemo, isDemoGuest } from '../lib/firebase';
 import { ROLE_LABELS } from '../lib/formatters';
 
@@ -680,6 +681,7 @@ export const AppShell: React.FC<{ children: React.ReactNode; onCreateSchool: () 
         )}
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
+        {!isDemoGuest() && !bootstrap.organization?.isDemo && <ModuleTour modules={visibleNav} />}
       </div>
     </div>
   );

@@ -100,7 +100,7 @@ test('payroll is paid from a cash or bank account and lands in the ledger', asyn
 });
 
 test('import: one wrong row saves nothing and is named', async () => {
-  const row = (o = {}) => ({ firstName: 'Im', lastName: 'Port', gender: 'female', dateOfBirth: '2016-01-02', guardianName: 'G', guardianPhone: '0300', ...o });
+  const row = (o = {}) => ({ firstName: 'Im', lastName: 'Port', gender: 'female', dateOfBirth: '2016-01-02', guardianName: 'G', guardianPhone: '03000000000', ...o });
   const send = (rows: any[]) => u.principal('POST', '/students/import', { sectionId: s.secB.id, rows });
   assert.match(status(await send([row(), row({ dateOfBirth: '2016-02-30' })]), 400).error, /Row 2/);
   const count = async () => (await get(u.principal, '/students')).students.filter((x: any) => x.lastName === 'Port').length;

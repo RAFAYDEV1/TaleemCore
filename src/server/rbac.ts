@@ -12,6 +12,8 @@ import {
   students,
   guardians,
   studentGuardians,
+  deviceTokens,
+  notificationReads,
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { ensureDemoSchoolSeeded } from './seed.ts';
@@ -281,6 +283,16 @@ const CTX_TTL_MS = 60_000;
 const ctxCache = new Map<string, { ctx: NonNullable<ErpRequest['ctx']>; at: number }>();
 export const clearContextCache = () => ctxCache.clear();
 
+/** Removes a person's sign-in data: profile, roles, phones and read marks. School records and history stay. */
+export async function removeProfile(id: string): Promise<void> {
+  await db.transaction(async (tx) => {
+    // These two have no foreign key; roles and record links are cleared by the database.
+    await tx.delete(deviceTokens).where(eq(deviceTokens.profileId, id));
+    await tx.delete(notificationReads).where(eq(notificationReads.profileId, id));
+    await tx.delete(profiles).where(eq(profiles.id, id));
+  });
+}
+
 export const resolveUserContext = async (
   req: ErpRequest,
   res: Response,
@@ -336,6 +348,19 @@ export const resolveUserContext = async (
         .from(profiles)
         .where(eq(profiles.email, email))
         .limit(1);
+
+      // Firebase allows one account per email, so a different uid means the old account was deleted there.
+      // The person starts again from nothing. A deactivated or super admin account is never cleared this way.
+      if (profile?.firebaseUid && profile.isActive && !profile.isSuperAdmin) {
+        // A token signed in before this profile existed belongs to the deleted account, not the new one.
+        if (!(Number(firebaseUser.auth_time) * 1000 > profile.createdAt.getTime())) {
+          res.status(401).json({ error: 'Please sign in again.' });
+          return;
+        }
+        await removeProfile(profile.id);
+        clearContextCache();
+        profile = undefined as unknown as typeof profile;
+      }
     }
 
     const needsDemoCampuses =

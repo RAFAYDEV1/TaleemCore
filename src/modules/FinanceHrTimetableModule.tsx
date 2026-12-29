@@ -333,12 +333,27 @@ export const StaffModule: React.FC = () => {
     load();
   }, [load, activeCampusId]);
 
+  const createMissing = async () => {
+    setSaving(true);
+    try {
+      const res = await apiFetch('/api/staff/provision-logins', { method: 'POST' });
+      if (res.failed) notify(`${res.failed} sign-in(s) could not be created. Try again.`, 'error');
+      else notify(res.checked ? `${res.checked} teacher sign-in(s) created. Find them under Settings, Users.` : 'Every teacher already has a sign-in.');
+      await load();
+    } catch (err: any) {
+      notify(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     try {
-      await apiFetch('/api/staff', { method: 'POST', body: JSON.stringify(form) });
-      notify('Staff member added.');
+      const res = await apiFetch('/api/staff', { method: 'POST', body: JSON.stringify(form) });
+      if (res.failed) notify('Staff member added, but no sign-in could be made. Press "Create missing logins".', 'error');
+      else notify(res.employee.isTeacher ? 'Teacher added. Their sign-in is under Settings, Users.' : 'Staff member added.');
       setAddOpen(false);
       await load();
       resetForm();
@@ -356,9 +371,14 @@ export const StaffModule: React.FC = () => {
         subtitle={`${staff.filter((e) => e.employmentStatus === 'active').length} active faculty & administrative personnel`}
         actions={
           can('staff.manage') && (
-            <button onClick={() => setAddOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-800 text-white text-xs font-semibold rounded-md cursor-pointer">
-              <Plus className="w-4 h-4" /> Add Staff / Teacher
-            </button>
+            <div className="flex gap-2">
+              <button onClick={createMissing} disabled={saving} className="px-3.5 py-2 border border-slate-200 bg-white text-xs font-semibold rounded-md cursor-pointer disabled:opacity-50">
+                Create missing logins
+              </button>
+              <button onClick={() => setAddOpen(true)} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-800 text-white text-xs font-semibold rounded-md cursor-pointer">
+                <Plus className="w-4 h-4" /> Add Staff / Teacher
+              </button>
+            </div>
           )
         }
       />

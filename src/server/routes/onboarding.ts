@@ -7,6 +7,7 @@ import { DEFAULT_ROLE_DEFINITIONS, clearContextCache } from '../rbac.ts';
 import { writeAuditLog } from '../audit.ts';
 import { Refused } from '../guard.ts';
 import { todayPK } from '../../lib/today.ts';
+import { capitalizeWords, isPhone } from '../../lib/schoolForm.ts';
 
 // A usable timetable from day one; the school edits these under Timetable > Periods & Rooms.
 const STARTER_PERIODS = [
@@ -51,10 +52,11 @@ export async function onboard(req: AuthRequest, res: Response): Promise<void> {
     const fullName = text(req.body?.fullName);
     const phone = text(req.body?.phone) || null;
 
-    const schoolName = text(req.body?.schoolName);
-    const campusName = text(req.body?.campusName, 'Main Campus');
-    const city = text(req.body?.city, 'Lahore');
+    const schoolName = capitalizeWords(text(req.body?.schoolName));
+    const campusName = capitalizeWords(text(req.body?.campusName, 'Main Campus'));
+    const city = capitalizeWords(text(req.body?.city, 'Lahore'));
     if (schoolName.length < 3) throw new Refused(400, 'School name must be at least 3 characters.');
+    if (phone && !isPhone(phone)) throw new Refused(400, 'Enter a phone number like 03001234567 or +923001234567.');
 
     const baseSlug = schoolName
       .toLowerCase()

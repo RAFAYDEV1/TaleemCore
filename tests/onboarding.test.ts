@@ -36,6 +36,7 @@ test('new user creates a school, is its admin, and cannot create a second', asyn
 
     assert.equal((await post(school, { 'x-unverified': '1' })).status, 403);
     assert.equal((await post({ schoolName: 'ab' })).status, 400);
+    assert.equal((await post({ ...school, phone: '0'.repeat(30) })).status, 400);
 
     const both = await Promise.all([post(school), post(school)]);
     assert.deepEqual(both.map((r) => r.status).sort(), [201, 409]);
