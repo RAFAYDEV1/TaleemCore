@@ -1,4 +1,6 @@
 import { TopTabs } from 'expo-router/js-top-tabs';
+import { View } from 'react-native';
+import { Guide } from '../../src/Guide';
 import { useInbox } from '../../src/portal';
 import { useSession } from '../../src/session';
 import { TabBar, TabItem } from '../../src/TabBar';
@@ -20,12 +22,15 @@ export default function TabsLayout() {
     { name: 'inbox', title: 'Notices', icon: 'notifications', badge: unread, visible: true },
   ];
   return (
-    <TopTabs tabBarPosition="bottom" screenOptions={{ lazy: true, lazyPreloadDistance: 1 }} tabBar={(props) => <TabBar {...props} items={tabs.filter((t) => t.visible)} />}>
-      {tabs.map((t) => (
-        <TopTabs.Protected key={t.name} guard={t.visible}>
-          <TopTabs.Screen name={t.name} options={{ title: t.title }} />
-        </TopTabs.Protected>
-      ))}
-    </TopTabs>
+    <View style={{ flex: 1 }}>
+      <TopTabs tabBarPosition="bottom" screenOptions={{ lazy: true, lazyPreloadDistance: 1 }} tabBar={(props) => <TabBar {...props} items={tabs.filter((t) => t.visible)} />}>
+        {tabs.map((t) => (
+          <TopTabs.Protected key={t.name} guard={t.visible}>
+            <TopTabs.Screen name={t.name} options={{ title: t.title }} />
+          </TopTabs.Protected>
+        ))}
+      </TopTabs>
+      <Guide tabs={tabs.filter((t) => t.visible).map((t) => t.name)} />
+    </View>
   );
 }
