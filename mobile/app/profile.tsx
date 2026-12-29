@@ -1,3 +1,5 @@
+import { tr } from '../src/i18n';
+import { LanguageSwitch } from '../src/language';
 import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
@@ -33,7 +35,7 @@ function Details({ title, rows }: { title: string; rows: Detail[] }) {
   );
 }
 
-const words = (value: unknown) => (value ? String(value).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : undefined);
+const words = (value: unknown) => (value ? tr(String(value).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())) : undefined);
 const date = (value: unknown) => (value ? formatDate(value) : undefined);
 
 export default function Profile() {
@@ -50,14 +52,14 @@ export default function Profile() {
     setError('');
     try {
       await sendPasswordResetEmail(auth, user.email);
-      toast('Check your email for the reset link');
+      toast(tr('Check your email for the password link'));
     } catch {
-      setError('Could not send the email. Check your connection and try again.');
+      setError(tr('Could not send the email. Check your internet and try again.'));
     }
   }
 
   const confirmSignOut = () =>
-    confirm('Sign out?', 'Saved data on this phone will be cleared.', 'Sign out', () => void signOut(), true, 'log-out-outline');
+    confirm(tr('Sign out?'), tr('Saved data on this phone will be removed.'), tr('Sign out'), () => void signOut(), true, 'log-out-outline');
 
   return (
     <Page>
@@ -73,43 +75,47 @@ export default function Profile() {
       <ChildSwitcher />
       {child ? (
         <Details
-          title={user.effectiveRole === 'parent' ? child.fullName : 'Student details'}
+          title={user.effectiveRole === 'parent' ? child.fullName : tr('Student details')}
           rows={[
-            ['card-outline', 'Admission number', child.admissionNumber],
-            ['school-outline', 'Class', [child.className, child.sectionName].filter(Boolean).join(' · ')],
-            ['list-outline', 'Roll number', child.rollNumber],
-            ['calendar-outline', 'Date of birth', date(child.dateOfBirth)],
-            ['person-outline', 'Gender', words(child.gender)],
-            ['water-outline', 'Blood group', child.bloodGroup],
-            ['time-outline', 'Admitted on', date(child.admissionDate)],
-            ['location-outline', 'Address', child.address],
+            ['card-outline', tr('Admission number'), child.admissionNumber],
+            ['school-outline', tr('Class'), [child.className, child.sectionName].filter(Boolean).join(' · ')],
+            ['list-outline', tr('Roll number'), child.rollNumber],
+            ['calendar-outline', tr('Date of birth'), date(child.dateOfBirth)],
+            ['person-outline', tr('Gender'), words(child.gender)],
+            ['water-outline', tr('Blood group'), child.bloodGroup],
+            ['time-outline', tr('Admission date'), date(child.admissionDate)],
+            ['location-outline', tr('Address'), child.address],
           ]}
         />
       ) : null}
       {teacher ? (
         <Details
-          title="Work details"
+          title={tr('Work details')}
           rows={[
-            ['card-outline', 'Employee code', teacher.employeeCode],
-            ['briefcase-outline', 'Designation', teacher.designation],
-            ['library-outline', 'Department', teacher.department],
-            ['ribbon-outline', 'Qualification', teacher.qualification],
-            ['call-outline', 'Phone', teacher.phone],
-            ['mail-outline', 'Work email', teacher.email],
-            ['calendar-outline', 'Joined on', date(teacher.joiningDate)],
+            ['card-outline', tr('Employee code'), teacher.employeeCode],
+            ['briefcase-outline', tr('Job title'), teacher.designation],
+            ['library-outline', tr('Department'), teacher.department],
+            ['ribbon-outline', tr('Qualification'), teacher.qualification],
+            ['call-outline', tr('Phone'), teacher.phone],
+            ['mail-outline', tr('Work email'), teacher.email],
+            ['calendar-outline', tr('Joining date'), date(teacher.joiningDate)],
           ]}
         />
       ) : null}
 
       <Card title={organization?.name} right={organization?.logoUrl ? <Avatar name={organization.name} size={40} image={organization.logoUrl} /> : null}>
-        <Text style={styles.muted}>{campus ? campus.name : 'School'}</Text>
+        <Text style={styles.muted}>{campus ? campus.name : tr('School')}</Text>
       </Card>
 
       <ChangeLocation />
 
-      <Card title="Help">
+      <Card title={tr('Language')}>
+        <LanguageSwitch />
+      </Card>
+
+      <Card title={tr('Help')}>
         <Button
-          title="Show setup guide"
+          title={tr('Show setup guide')}
           kind="soft"
           icon="help-circle-outline"
           onPress={() => {
@@ -120,12 +126,12 @@ export default function Profile() {
         />
       </Card>
 
-      <Card title="Security">
-        <Button title="Change password" kind="soft" icon="key-outline" onPress={resetPassword} />
+      <Card title={tr('Security')}>
+        <Button title={tr('Change password')} kind="soft" icon="key-outline" onPress={resetPassword} />
         {error ? <Notice tone="danger" text={error} /> : null}
       </Card>
-      <Button title="Sign out" kind="danger" icon="log-out-outline" onPress={confirmSignOut} />
-      <Text style={[styles.muted, { textAlign: 'center' }]}>TaleemCore version {Constants.expoConfig?.version}</Text>
+      <Button title={tr('Sign out')} kind="danger" icon="log-out-outline" onPress={confirmSignOut} />
+      <Text style={[styles.muted, { textAlign: 'center' }]}>{tr('TaleemCore version {v}', { v: Constants.expoConfig?.version })}</Text>
     </Page>
   );
 }

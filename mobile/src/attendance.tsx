@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery } from '@tanstack/react-query';
 import * as Location from 'expo-location';
@@ -39,11 +40,11 @@ function useLocationSubmit() {
     setLocating(true);
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
-      if (!permission.granted) return setProblem('Allow location for TaleemCore in your phone settings, then try again.');
+      if (!permission.granted) return setProblem(tr('Allow location for TaleemCore in your phone settings, then try again.'));
       const { coords, mocked } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
       if (await submit(path, { latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy, mocked }, method)) toast(done);
     } catch {
-      setProblem('Could not find your location. Turn on location and try again.');
+      setProblem(tr('Could not find your location. Turn on location and try again.'));
     } finally {
       setLocating(false);
     }
@@ -53,11 +54,11 @@ function useLocationSubmit() {
 
 const times = (d: Day) =>
   [
-    d.checkIn ? `In ${d.checkIn}` : '',
-    d.checkOut ? `Out ${d.checkOut}` : '',
-    d.lateMinutes ? `${d.lateMinutes} min late` : '',
-    d.leftEarly ? 'left early' : '',
-    d.missingCheckOut ? 'no check-out' : '',
+    d.checkIn ? tr('In {time}', { time: d.checkIn }) : '',
+    d.checkOut ? tr('Out {time}', { time: d.checkOut }) : '',
+    d.lateMinutes ? tr('{n} min late', { n: d.lateMinutes }) : '',
+    d.leftEarly ? tr('left early') : '',
+    d.missingCheckOut ? tr('no check-out') : '',
   ].filter(Boolean).join(' · ');
 
 const StatusBadge = ({ status }: { status: string }) => {
@@ -71,30 +72,30 @@ export function CheckInCard() {
   const { busy, error, send } = useLocationSubmit();
   const toast = useToast();
   if (!data || data.exempt) return null;
-  if (!data.linked) return <Notice tone="warn" text="To check in, ask your school admin to link your account to a staff record." />;
+  if (!data.linked) return <Notice tone="warn" text={tr('To check in, ask your school admin to link your account to a staff record.')} />;
   const today: Day | null = data.today;
   const checkedIn = !!today?.checkIn;
   const out = !!today?.checkOut;
   return (
-    <Card title="My attendance" right={today ? <StatusBadge status={today.status} /> : null}>
+    <Card title={tr('My attendance')} right={today ? <StatusBadge status={today.status} /> : null}>
       <Text style={styles.muted}>
         {today && times(today)
           ? times(today)
           : !data.locationSet
-            ? 'Your school admin has not set the school location yet.'
+            ? tr('Your school admin has not set the school location yet.')
             : !data.working
-              ? 'No school today.'
-              : 'Check in when you are at school.'}
+              ? tr('No school today.')
+              : tr('Check in when you are at school.')}
       </Text>
       {data.locationSet && data.working && !checkedIn && today?.status !== 'leave' ? (
-        <Button title={busy ? 'Finding you…' : 'Check in'} icon="log-in-outline" disabled={busy} onPress={() => send('/mobile/check-in', 'POST', 'Checked in', toast)} />
+        <Button title={busy ? tr('Finding you…') : tr('Check in')} icon="log-in-outline" disabled={busy} onPress={() => send('/mobile/check-in', 'POST', tr('Checked in'), toast)} />
       ) : null}
       {data.locationSet && checkedIn && !out ? (
         <Button
-          title={busy ? 'Finding you…' : 'Check out'}
+          title={busy ? tr('Finding you…') : tr('Check out')}
           icon="log-out-outline"
           disabled={busy}
-          onPress={() => confirm('Check out?', 'You can only check out once a day.', 'Check out', () => void send('/mobile/check-out', 'POST', 'Checked out', toast), false, 'log-out-outline')}
+          onPress={() => confirm(tr('Check out?'), tr('You can only check out once a day.'), tr('Check out'), () => void send('/mobile/check-out', 'POST', tr('Checked out'), toast), false, 'log-out-outline')}
         />
       ) : null}
       {error ? <Notice tone="danger" text={error} /> : null}
@@ -104,7 +105,7 @@ export function CheckInCard() {
 
 export function AttendanceHistory({ days }: { days: Day[] }) {
   return (
-    <Card title="This month">
+    <Card title={tr('This month')}>
       {days.length ? (
         days.map((d) => (
           <View key={d.date} style={styles.row} accessible>
@@ -116,14 +117,14 @@ export function AttendanceHistory({ days }: { days: Day[] }) {
           </View>
         ))
       ) : (
-        <Text style={styles.muted}>Nothing recorded yet.</Text>
+        <Text style={styles.muted}>{tr('Nothing saved yet.')}</Text>
       )}
     </Card>
   );
 }
 
 const askToSet = (onPress: () => void) =>
-  confirm('Set school location?', 'Stand inside the school first. Staff will only be able to check in from around this spot.', 'Set location', onPress, false, 'location-outline');
+  confirm(tr('Set school location?'), tr('First stand inside the school. Staff can check in only from near this spot.'), tr('Set location'), onPress, false, 'location-outline');
 
 /** For the school admin, until the location is set: asked once in a dialog, then left as a card. */
 export function LocationPrompt() {
@@ -132,7 +133,7 @@ export function LocationPrompt() {
   const { busy, error, send } = useLocationSubmit();
   const toast = useToast();
   const needed = !!data?.canSetLocation && !data.locationSet;
-  const set = () => void send('/mobile/campus-location', 'PUT', 'School location saved', toast);
+  const set = () => void send('/mobile/campus-location', 'PUT', tr('School location saved'), toast);
 
   useEffect(() => {
     if (!needed) return;
@@ -146,9 +147,9 @@ export function LocationPrompt() {
 
   if (!needed) return null;
   return (
-    <Card title="Set the school location">
-      <Text style={styles.muted}>Staff cannot check in until you do. Stand inside the school, then tap the button.</Text>
-      <Button title={busy ? 'Finding you…' : 'Set location'} icon="location-outline" disabled={busy} onPress={() => askToSet(set)} />
+    <Card title={tr('Set the school location')}>
+      <Text style={styles.muted}>{tr('Staff cannot check in until you do this. Stand inside the school, then tap the button.')}</Text>
+      <Button title={busy ? tr('Finding you…') : tr('Set location')} icon="location-outline" disabled={busy} onPress={() => askToSet(set)} />
       {error ? <Notice tone="danger" text={error} /> : null}
     </Card>
   );
@@ -161,14 +162,14 @@ export function ChangeLocation() {
   const toast = useToast();
   if (!data?.canSetLocation || !data.locationSet) return null;
   return (
-    <Card title="School location">
-      <Text style={styles.muted}>Staff check in from around this spot.</Text>
+    <Card title={tr('School location')}>
+      <Text style={styles.muted}>{tr('Staff check in from near this spot.')}</Text>
       <Button
-        title={busy ? 'Finding you…' : 'Set it to where I am now'}
+        title={busy ? tr('Finding you…') : tr('Use my current location')}
         kind="soft"
         icon="location-outline"
         disabled={busy}
-        onPress={() => askToSet(() => void send('/mobile/campus-location', 'PUT', 'School location saved', toast))}
+        onPress={() => askToSet(() => void send('/mobile/campus-location', 'PUT', tr('School location saved'), toast))}
       />
       {error ? <Notice tone="danger" text={error} /> : null}
     </Card>

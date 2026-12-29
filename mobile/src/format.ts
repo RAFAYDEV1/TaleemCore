@@ -37,12 +37,12 @@ export function formatDate(value: unknown) {
   const written = String(value);
   const local = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(written) ? new Date(Date.parse(written) + 5 * 3_600_000).toISOString() : written;
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(local);
-  return match ? `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]} ${match[1]}` : written;
+  return match ? `${Number(match[3])} ${tr(MONTHS[Number(match[2]) - 1])} ${match[1]}` : written;
 }
 
 export function formatTime(ms: number) {
   const d = new Date(ms);
-  return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'am' : 'pm'}`;
+  return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? tr('am') : tr('pm')}`;
 }
 
 export const toIsoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -51,4 +51,5 @@ export const fromIsoDate = (iso: string) => {
   return new Date(y, m - 1, d);
 };
 
-export const isEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+export const isEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());import { tr } from './i18n.ts';
+

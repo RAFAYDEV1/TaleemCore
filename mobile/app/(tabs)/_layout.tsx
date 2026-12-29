@@ -1,3 +1,4 @@
+import { tr } from '../../src/i18n';
 import { TopTabs } from 'expo-router/js-top-tabs';
 import { View } from 'react-native';
 import { Guide } from '../../src/Guide';
@@ -12,14 +13,14 @@ export default function TabsLayout() {
   const family = role === 'student' || role === 'parent';
   // One tab set for everyone; screens the role has no use for are blocked, so swiping skips them.
   const tabs: (TabItem & { visible: boolean })[] = [
-    { name: 'index', title: 'Home', icon: 'home', visible: true },
-    { name: 'attendance', title: 'Attendance', icon: 'calendar', visible: family || checksIn(bootstrap.user.effectiveRole) },
-    { name: 'fees', title: 'Fees', icon: 'wallet', visible: family },
-    { name: 'academics', title: 'Academics', icon: 'book', visible: family },
-    { name: 'classes', title: 'Classes', icon: 'checkmark-circle', visible: role === 'teacher' },
-    { name: 'approvals', title: 'Approvals', icon: 'document-text', visible: role === 'admin' },
-    { name: 'logs', title: 'Logs', icon: 'list', visible: role === 'admin' },
-    { name: 'inbox', title: 'Notices', icon: 'notifications', badge: unread, visible: true },
+    { name: 'index', title: tr('Home'), icon: 'home', visible: true },
+    { name: 'attendance', title: tr('Attendance'), icon: 'calendar', visible: family || checksIn(bootstrap.user.effectiveRole) },
+    { name: 'fees', title: tr('Fees'), icon: 'wallet', visible: family },
+    { name: 'academics', title: tr('Studies'), icon: 'book', visible: family },
+    { name: 'classes', title: tr('Classes'), icon: 'checkmark-circle', visible: role === 'teacher' },
+    { name: 'approvals', title: tr('Approvals'), icon: 'document-text', visible: role === 'admin' },
+    { name: 'logs', title: tr('Activity'), icon: 'list', visible: role === 'admin' },
+    { name: 'inbox', title: tr('Notices'), icon: 'notifications', badge: unread, visible: true },
   ];
   return (
     <View style={{ flex: 1 }}>

@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import { useQuery } from '@tanstack/react-query';
 import Constants from 'expo-constants';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -52,7 +53,7 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
     // A background send has no screen of its own, so a rejection is announced.
     const flush = () =>
       outbox.flush(uid).then(({ rejected }) => {
-        if (rejected.length) Alert.alert('Attendance was not saved', rejected.join('\n'));
+        if (rejected.length) Alert.alert(tr('Attendance was not saved'), rejected.map((r) => tr(r)).join('\n'));
       }).catch(() => {});
     flush();
     const sub = AppState.addEventListener('change', (state) => {
@@ -65,25 +66,25 @@ function SignedIn({ uid, children }: { uid: string; children: ReactNode }) {
     return () => sub.remove();
   }, [ready, uid]);
 
-  const signOutButton = <Button title="Sign out" kind="plain" onPress={signOut} />;
+  const signOutButton = <Button title={tr('Sign out')} kind="plain" onPress={signOut} />;
   if (!boot.data || denied) {
     if (!boot.error) return <Splash />;
     if (/verify your email/i.test(boot.error.message)) return <VerifyEmail onDone={() => boot.refetch()} />;
     return (
-      <Message title="Couldn't load your account" text={boot.error.message}>
-        <Button title="Try again" onPress={() => boot.refetch()} />
+      <Message title={tr('Could not load your account')} text={boot.error.message}>
+        <Button title={tr('Try again')} onPress={() => boot.refetch()} />
         {signOutButton}
       </Message>
     );
   }
   const minimum = boot.data.minAppVersion;
   if (minimum && versionLessThan(Constants.expoConfig?.version ?? '0', minimum)) {
-    return <Message title="Update required" text="Please install the latest version of the app to continue." />;
+    return <Message title={tr('Update needed')} text={tr('Please install the newest version of the app to continue.')} />;
   }
   if (boot.data.user.mustChangePassword) return <ChangePassword onDone={() => boot.refetch()} />;
   if (!role) {
     return (
-      <Message title="Use the web portal" text="The mobile app supports students, parents, teachers and school administrators.">
+      <Message title={tr('Use the website')} text={tr('The phone app is for students, parents, teachers and school admins.')}>
         {signOutButton}
       </Message>
     );

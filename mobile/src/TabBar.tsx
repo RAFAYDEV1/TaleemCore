@@ -1,7 +1,8 @@
+import { isRtl, tr } from './i18n';
 import { Ionicons } from '@expo/vector-icons';
 import type { MaterialTopTabBarProps } from 'expo-router/js-top-tabs';
 import { useState } from 'react';
-import { Animated, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { radius, space } from './theme';
 import { colors, IconName, Text } from './ui';
@@ -17,7 +18,7 @@ export function TabBar({ state, position, emitter, navigateToTab, items }: Mater
   const slot = width ? (width - EDGE * 2) / items.length : 0;
   const pages = state.routes.map((_, i) => i);
   // The pill's place for each page, by name, so a hidden route cannot push it out of line.
-  const x = position.interpolate({ inputRange: pages, outputRange: state.routes.map((r) => Math.max(0, items.findIndex((t) => t.name === r.name)) * slot) });
+  const x = position.interpolate({ inputRange: pages, outputRange: state.routes.map((r) => Math.max(0, items.findIndex((t) => t.name === r.name)) * slot * (isRtl() ? -1 : 1)) });
   return (
     <View style={{ backgroundColor: colors.bg, paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: Math.max(bottom, space.md) }}>
       <View
@@ -25,7 +26,7 @@ export function TabBar({ state, position, emitter, navigateToTab, items }: Mater
         onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
         style={{ flexDirection: 'row', backgroundColor: colors.border, borderRadius: radius.pill, padding: EDGE }}
       >
-        {slot ? <Animated.View style={{ position: 'absolute', top: EDGE, bottom: EDGE, left: EDGE, width: slot, borderRadius: radius.pill, backgroundColor: colors.primary, transform: [{ translateX: x }] }} /> : null}
+        {slot ? <Animated.View style={{ position: 'absolute', top: EDGE, bottom: EDGE, [Platform.OS === 'web' && isRtl() ? 'right' : 'start']: EDGE, width: slot, borderRadius: radius.pill, backgroundColor: colors.primary, transform: [{ translateX: x }] }} /> : null}
         {items.map((item) => {
           const index = state.routes.findIndex((r) => r.name === item.name);
           const route = state.routes[index];
@@ -43,7 +44,7 @@ export function TabBar({ state, position, emitter, navigateToTab, items }: Mater
               onPress={press}
               accessibilityRole="tab"
               accessibilityState={{ selected: focused }}
-              accessibilityLabel={item.badge ? `${item.title}, ${item.badge} unread` : item.title}
+              accessibilityLabel={item.badge ? tr('{title}, {n} unread', { title: item.title, n: item.badge }) : item.title}
               style={{ flex: 1, height: 50 }}
             >
               {/* A white circle while idle; it gives way to the sliding pill, which carries the label. */}

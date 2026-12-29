@@ -1,3 +1,4 @@
+import { tr } from '../src/i18n';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { View } from 'react-native';
@@ -48,35 +49,35 @@ export default function Pay() {
     run(async () => {
       await api('/fees/gateway/confirm', { method: 'POST', body: { checkoutToken: token, mpinOrOtp: pin } });
       setPaid(true);
-      toast('Payment received');
+      toast(tr('Payment received'));
     });
 
   return (
     <Page>
       <Card>
-        <Text style={styles.muted}>Paying {title}</Text>
+        <Text style={styles.muted}>{tr('Paying {title}', { title })}</Text>
         <Text style={{ fontSize: 32, fontWeight: '700' }}>{pkr(amount)}</Text>
       </Card>
       {paid ? (
-        <Notice tone="ok" text="Payment received." />
+        <Notice tone="ok" text={tr('Payment received')} />
       ) : (
-        <Card title="Pay with">
+        <Card title={tr('Pay with')}>
           <View style={styles.wrap}>
             {PROVIDERS.filter((p) => flags[p.flag]).map((p) => (
               <Button key={p.id} kind="chip" title={p.label} selected={provider === p.id} disabled={!!token} onPress={() => setProvider(p.id)} />
             ))}
           </View>
-          {wallet && !token ? <Field label="Mobile account number" value={mobileNumber} onChangeText={setMobileNumber} keyboardType="phone-pad" /> : null}
-          {wallet && token ? <Field label="MPIN / OTP" value={pin} onChangeText={setPin} keyboardType="number-pad" secureTextEntry maxLength={6} error={pin && pin.length < 4 ? 'Enter at least 4 digits.' : undefined} /> : null}
+          {wallet && !token ? <Field label={tr('Mobile account number')} value={mobileNumber} onChangeText={setMobileNumber} keyboardType="phone-pad" /> : null}
+          {wallet && token ? <Field label={tr('PIN or code (OTP)')} value={pin} onChangeText={setPin} keyboardType="number-pad" secureTextEntry maxLength={6} error={pin && pin.length < 4 ? tr('Enter at least 4 digits.') : undefined} /> : null}
           {!token ? (
-            <Button title="Continue" disabled={busy || !provider || (wallet && !mobileNumber)} onPress={start} />
+            <Button title={tr('Continue')} disabled={busy || !provider || (wallet && !mobileNumber)} onPress={start} />
           ) : (
-            <Button title={`Confirm ${pkr(amount)}`} disabled={busy || (wallet && pin.length < 4)} onPress={confirm} />
+            <Button title={tr('Confirm {amount}', { amount: pkr(amount) })} disabled={busy || (wallet && pin.length < 4)} onPress={confirm} />
           )}
         </Card>
       )}
       {notice ? <Notice tone="danger" text={notice} /> : null}
-      <Button title={paid ? 'Done' : 'Cancel'} kind="plain" onPress={() => router.back()} />
+      <Button title={paid ? tr('Done') : tr('Cancel')} kind="plain" onPress={() => router.back()} />
     </Page>
   );
 }
