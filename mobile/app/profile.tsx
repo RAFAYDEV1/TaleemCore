@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import Constants from 'expo-constants';
+import { router } from 'expo-router';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import { useState } from 'react';
 import { View } from 'react-native';
@@ -7,6 +8,7 @@ import { ChangeLocation } from '../src/attendance';
 import { signOut } from '../src/client';
 import { auth } from '../src/firebase';
 import { formatDate } from '../src/format';
+import { replayGuide } from '../src/Guide';
 import { ChildSwitcher, usePortal } from '../src/portal';
 import { useSession } from '../src/session';
 import { Avatar, Badge, Button, Card, colors, confirm, IconName, Notice, Page, styles, Text, useToast } from '../src/ui';
@@ -35,7 +37,7 @@ const words = (value: unknown) => (value ? String(value).replace(/_/g, ' ').repl
 const date = (value: unknown) => (value ? formatDate(value) : undefined);
 
 export default function Profile() {
-  const { bootstrap, campusId } = useSession();
+  const { bootstrap, campusId, uid } = useSession();
   const { user, organization, campuses } = bootstrap;
   const campus = campuses.find((c: any) => c.id === (campusId ?? user.activeCampusId));
   const { data, student } = usePortal();
@@ -104,6 +106,19 @@ export default function Profile() {
       </Card>
 
       <ChangeLocation />
+
+      <Card title="Help">
+        <Button
+          title="Show setup guide"
+          kind="soft"
+          icon="help-circle-outline"
+          onPress={() => {
+            // Leave first: the guide opens over the tabs.
+            router.back();
+            void replayGuide(uid);
+          }}
+        />
+      </Card>
 
       <Card title="Security">
         <Button title="Change password" kind="soft" icon="key-outline" onPress={resetPassword} />
